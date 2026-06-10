@@ -1,0 +1,17 @@
+.env
+.env.*
+!.env.example
+.DS_Store
+*.dump
+*.backup
+*.log
+*.key
+*.pem
+*.docx
+*.p12
+*.pfx
+/Документация/Архив/
+/backups/
+__pycache__/
+*.pyc
+.venv/
