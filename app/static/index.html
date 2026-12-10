@@ -3,522 +3,665 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="user-scalable=no,initial-scale=1,maximum-scale=1,minimum-scale=1,width=device-width">
-<title>Информационные табло</title>
-<link href="https://fonts.googleapis.com/css2?family=Roboto:wght@300;400;500;700&display=swap" rel="stylesheet">
-<link href="https://fonts.googleapis.com/icon?family=Material+Icons" rel="stylesheet">
-<link href="https://cdn.jsdelivr.net/npm/quasar@2.14.1/dist/quasar.prod.css" rel="stylesheet">
+<title>Информационное табло</title>
+<link href="/ui/vendor/material-icons.css" rel="stylesheet">
+<link href="/ui/vendor/codemirror/lib/codemirror.css" rel="stylesheet">
 <link href="/ui/style.css" rel="stylesheet">
 <style>[v-cloak]{display:none!important}</style>
+<script>
+(() => {
+  const s = localStorage.getItem('tablo_theme');
+  const t = (s === 'dark' || s === 'light') ? s : (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+  document.documentElement.dataset.theme = t;
+})();
+</script>
 </head>
 
-<body class="overflow-hidden desktop no-touch body--light">
-<div id="q-app" v-cloak class="tw-h-screen tw-flex">
+<body>
+<div id="q-app" v-cloak class="app-root">
 
-  
-  <aside class="q-drawer q-drawer--left q-drawer--bordered q-drawer--standard"
-         :class="{ mini }" :style="{ width: mini ? '56px' : '300px' }">
-    <div class="q-drawer__content fit scroll tw-font-medium">
-      <div class="q-list full-height tw-flex tw-flex-col tw-overflow-hidden">
+  <!-- ── Проверка доступа ── -->
+  <div v-if="authState === 'checking'" class="auth-screen">
+    <div class="card auth-card" style="text-align:center;padding:28px">
+      <div class="muted">Проверка доступа…</div>
+    </div>
+  </div>
 
-        
-        <div class="row full-width justify-around tw-gap-4 items-center tw-h-14">
-          <div class="q-img q-img--menu hide-collapsed" style="width:120px;visibility:hidden">
-            <div style="padding-bottom:31.5%"></div>
-          </div>
-          <button class="q-btn q-btn-item non-selectable no-outline q-btn--flat q-btn--round q-btn--actionable q-focusable q-hoverable"
-                  :class="{ 'rotate-180': !mini }" @click="mini=!mini" type="button">
-            <span class="q-focus-helper"></span>
-            <span class="q-btn__content text-center col items-center q-anchor--skip justify-center row">
-              <i class="q-icon notranslate material-icons">double_arrow</i>
+  <!-- ── Страница входа по API-ключу ── -->
+  <div v-else-if="authState === 'required'" class="auth-screen">
+    <button type="button" class="icon-btn auth-theme-btn" @click="toggleTheme"
+            :title="theme === 'dark' ? 'Светлая тема' : 'Тёмная тема'">
+      <i class="material-icons">{{ theme === 'dark' ? 'light_mode' : 'dark_mode' }}</i>
+    </button>
+    <form class="card auth-card" @submit.prevent="submitLogin">
+      <div class="auth-brand">
+        <div>
+          <div class="auth-title">Информационное табло</div>
+          <div class="auth-sub">Введите API-ключ для доступа к панели</div>
+        </div>
+      </div>
+      <div class="auth-field">
+        <input class="input auth-input" :type="showApiKey ? 'text' : 'password'"
+               v-model="apiKey" placeholder="API-ключ" autocomplete="current-password" autofocus>
+        <button type="button" class="auth-eye" @click="showApiKey = !showApiKey"
+                :title="showApiKey ? 'Скрыть' : 'Показать'">
+          <i class="material-icons">{{ showApiKey ? 'visibility_off' : 'visibility' }}</i>
+        </button>
+      </div>
+      <div v-if="loginError" class="auth-error">{{ loginError }}</div>
+      <button class="btn btn-primary btn-block" style="margin-top:14px" :disabled="loginBusy" type="submit">
+        <i v-if="loginBusy" class="material-icons spin">sync</i>
+        {{ loginBusy ? 'Проверка…' : 'Войти' }}
+      </button>
+    </form>
+  </div>
+
+  <!-- ── Основное приложение ── -->
+  <div v-else class="app-shell">
+    <header class="topbar">
+      <div class="topbar-inner">
+        <div class="topbar-left">
+          <div class="brand-text">
+            <span class="brand-title">Информационное табло</span>
+            <span class="status-pill" :class="'status-pill--' + connDot">
+              <span class="dot" :class="connDot"></span>
+              <span>{{ connLabel }}</span>
+              <span v-if="statusDetail" class="status-url">{{ statusDetail }}</span>
+              <button class="pill-refresh" @click="loadStatus" title="Обновить статус" type="button">
+                <i class="material-icons">refresh</i>
+              </button>
             </span>
+          </div>
+        </div>
+
+        <div class="topbar-actions">
+          <button v-if="status?.paused" class="btn btn-primary" :disabled="pushing" @click="pushNow" type="button">
+            <i class="material-icons" :class="{ spin: pushing }">{{ pushing ? 'sync' : 'play_arrow' }}</i>
+            <span>{{ pushing ? 'Запуск…' : 'Запустить табло' }}</span>
+          </button>
+          <button v-else class="btn btn-ghost btn-danger-outline" :disabled="clearing" @click="clearBoard" type="button">
+            <i class="material-icons" :class="{ spin: clearing }">{{ clearing ? 'sync' : 'layers_clear' }}</i>
+            <span>{{ clearing ? 'Очистка…' : 'Очистить табло' }}</span>
+          </button>
+          <button class="icon-btn theme-btn" @click="toggleTheme" type="button"
+                  :title="theme === 'dark' ? 'Светлая тема' : 'Тёмная тема'">
+            <i class="material-icons">{{ theme === 'dark' ? 'light_mode' : 'dark_mode' }}</i>
           </button>
         </div>
+      </div>
+    </header>
 
-        <div class="tw-overflow-x-auto">
-          <a v-for="item in topNav" :key="item.r"
-             class="q-item q-item-type row no-wrap q-item--clickable q-link cursor-pointer q-focusable q-hoverable"
-             :class="{ 'nav-active': false }" :href="item.href">
-            <div class="q-focus-helper" tabindex="-1"></div>
-            <div class="q-item__section column q-item__section--side justify-center q-item__section--avatar">
-              <i class="q-icon notranslate material-icons">{{ item.icon }}</i>
+    <main class="container">
+      <nav class="tabs" role="tablist">
+        <button type="button" class="tab-btn" :class="{ active: tab==='overview' }" @click="tab='overview'">
+          <i class="material-icons">dashboard</i>
+          <span>Обзор</span>
+        </button>
+        <button type="button" class="tab-btn" :class="{ active: tab==='settings' }" @click="tab='settings'">
+          <i class="material-icons">tune</i>
+          <span>Настройка вывода</span>
+          <span v-if="hasDraft" class="tab-dot" title="Есть несохранённые изменения"></span>
+        </button>
+        <button type="button" class="tab-btn" :class="{ active: tab==='metrics' }" @click="tab='metrics'">
+          <i class="material-icons">analytics</i>
+          <span>Показатели и события</span>
+        </button>
+        <button type="button" class="tab-btn" :class="{ active: tab==='connection' }" @click="tab='connection'">
+          <i class="material-icons">settings_ethernet</i>
+          <span>Подключение</span>
+        </button>
+      </nav>
+
+      <!-- ═══════════════════════ ОБЗОР ═══════════════════════ -->
+      <section v-if="tab==='overview'" class="section-stack">
+        <div class="card led-card">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">Текущий экран табло</h2>
+              <span v-if="lastPushLine" class="card-sub">{{ lastPushLine }}</span>
             </div>
-            <div class="q-item__section column q-item__section--main justify-center">{{ item.label }}</div>
-          </a>
-
-          <hr class="q-separator q-separator--horizontal q-separator--horizontal-inset" style="margin:8px 0">
-
-          
-          <div class="q-expansion-item q-item-type q-expansion-item--standard"
-               :class="devOpen ? 'q-expansion-item--expanded' : 'q-expansion-item--collapsed'">
-            <div class="q-expansion-item__container relative-position">
-              <div class="q-item q-item-type row no-wrap q-item--clickable q-link cursor-pointer q-focusable q-hoverable"
-                   role="button" @click="devOpen=!devOpen">
-                <div class="q-focus-helper" tabindex="-1"></div>
-                <div class="q-item__section column q-item__section--side justify-center q-item__section--avatar q-focusable relative-position cursor-pointer">
-                  <i class="q-icon notranslate material-icons q-expansion-item__toggle-icon"
-                     :class="{ 'q-expansion-item__toggle-icon--rotated': devOpen }">keyboard_arrow_down</i>
-                </div>
-                <div class="q-item__section column q-item__section--main justify-center">
-                  <div class="q-item__label">Устройства</div>
-                </div>
-              </div>
-              <div class="q-expansion-item__content" v-show="devOpen">
-                <a v-for="item in devNav" :key="item.r"
-                   class="q-item q-item-type row no-wrap q-item--clickable q-link cursor-pointer q-focusable q-hoverable q-ml-lg"
-                   :class="{ 'nav-active q-router-link--active': item.active }" :href="item.href">
-                  <div class="q-focus-helper" tabindex="-1"></div>
-                  <div class="q-item__section column q-item__section--side justify-center q-item__section--avatar">
-                    <i class="q-icon notranslate material-icons">{{ item.icon }}</i>
-                  </div>
-                  <div class="q-item__section column q-item__section--main justify-center">{{ item.label }}</div>
-                </a>
-              </div>
-            </div>
-          </div>
-
-          
-          <div class="q-expansion-item q-item-type q-expansion-item--standard"
-               :class="repOpen ? 'q-expansion-item--expanded' : 'q-expansion-item--collapsed'">
-            <div class="q-expansion-item__container relative-position">
-              <div class="q-item q-item-type row no-wrap q-item--clickable q-link cursor-pointer q-focusable q-hoverable"
-                   role="button" @click="repOpen=!repOpen">
-                <div class="q-focus-helper" tabindex="-1"></div>
-                <div class="q-item__section column q-item__section--side justify-center q-item__section--avatar q-focusable relative-position cursor-pointer">
-                  <i class="q-icon notranslate material-icons q-expansion-item__toggle-icon"
-                     :class="{ 'q-expansion-item__toggle-icon--rotated': repOpen }">keyboard_arrow_down</i>
-                </div>
-                <div class="q-item__section column q-item__section--main justify-center">
-                  <div class="q-item__label">Отчеты</div>
-                </div>
-              </div>
-              <div class="q-expansion-item__content" v-show="repOpen">
-                <a v-for="item in repNav" :key="item.r"
-                   class="q-item q-item-type row no-wrap q-item--clickable q-link cursor-pointer q-focusable q-hoverable q-ml-lg"
-                   :href="item.href">
-                  <div class="q-focus-helper" tabindex="-1"></div>
-                  <div class="q-item__section column q-item__section--side justify-center q-item__section--avatar">
-                    <i class="q-icon notranslate material-icons">{{ item.icon }}</i>
-                  </div>
-                  <div class="q-item__section column q-item__section--main justify-center">{{ item.label }}</div>
-                </a>
-              </div>
-            </div>
-          </div>
-
-          <a v-for="item in bottomNav" :key="item.r"
-             class="q-item q-item-type row no-wrap q-item--clickable q-link cursor-pointer q-focusable q-hoverable"
-             :href="item.href">
-            <div class="q-focus-helper" tabindex="-1"></div>
-            <div class="q-item__section column q-item__section--side justify-center q-item__section--avatar">
-              <i class="q-icon notranslate material-icons">{{ item.icon }}</i>
-            </div>
-            <div class="q-item__section column q-item__section--main justify-center">{{ item.label }}</div>
-          </a>
-        </div>
-
-        
-        <div class="tw-mt-auto">
-          <hr class="q-separator q-separator--horizontal q-separator--horizontal-inset">
-          <div class="row items-center justify-between q-py-sm tw-gap-2 q-px-lg">
-            <div class="row no-wrap items-center tw-gap-4 hide-collapsed" style="overflow-wrap:break-word">
-              <div class="column">
-                <span class="text-bold">Администратор</span>
-              </div>
-            </div>
-            <div class="tw-flex tw-gap-1 tw-justify-end tw-ml-auto">
-              <button class="q-btn q-btn-item non-selectable no-outline q-btn--flat q-btn--round q-btn--actionable q-focusable q-hoverable" type="button">
-                <span class="q-focus-helper"></span>
-                <span class="q-btn__content text-center col items-center q-anchor--skip justify-center row">
-                  <i class="q-icon notranslate material-icons">exit_to_app</i>
-                </span>
+            <div class="card-head-right">
+              <span class="chip-mono">{{ deviceLabel }}</span>
+              <button class="icon-btn" @click="loadPreview" title="Обновить превью" type="button">
+                <i class="material-icons">refresh</i>
               </button>
             </div>
           </div>
+          <div class="led-stage">
+            <div class="canvas-wrap">
+              <canvas ref="cvs" width="1280" height="480"></canvas>
+            </div>
+          </div>
         </div>
 
-      </div>
-    </div>
-  </aside>
-
-  
-  <div class="q-page-container" :style="{ paddingLeft: mini ? '56px' : '300px' }" style="flex:1">
-    <main class="q-page q-layout-padding column">
-
-      
-      <div class="row justify-between items-center full-width q-mb-md">
-        <span class="text-h5 text-bold">Информационные табло</span>
-        <button class="q-btn q-btn-item non-selectable no-outline q-btn--standard q-btn--rectangle q-btn--actionable q-focusable q-hoverable q-btn--no-uppercase"
-                style="border:1px solid #c10015;color:#c10015;background:transparent"
-                :disabled="clearing" @click="clearBoard" type="button">
-          <span class="q-focus-helper" tabindex="-1"></span>
-          <span class="q-btn__content text-center col items-center q-anchor--skip justify-center row" style="gap:6px">
-            <i class="q-icon notranslate material-icons" :class="{ spin: clearing }" style="font-size:18px">{{ clearing ? 'sync' : 'close' }}</i>
-            {{ clearing ? 'Очистка...' : 'Очистить экран' }}
-          </span>
-        </button>
-        <button class="q-btn q-btn-item non-selectable no-outline q-btn--standard q-btn--rectangle bg-primary text-white q-btn--actionable q-focusable q-hoverable q-btn--no-uppercase"
-                :disabled="pushing" @click="pushNow" type="button">
-          <span class="q-focus-helper" tabindex="-1"></span>
-          <span class="q-btn__content text-center col items-center q-anchor--skip justify-center row" style="gap:6px">
-            <i class="q-icon notranslate material-icons" :class="{ spin: pushing }" style="font-size:18px">{{ pushing ? 'sync' : 'send' }}</i>
-            {{ pushing ? 'Отправка...' : 'Отправить на табло' }}
-          </span>
-        </button>
-      </div>
-
-      
-      <div class="q-card q-mb-md" style="border-radius:4px">
-        <div class="q-card__section q-card__section--vert row items-center" style="gap:20px;flex-wrap:wrap;padding:12px 16px">
-          <div style="flex:1;min-width:220px">
-            <div class="row items-center" style="gap:8px;margin-bottom:4px">
-              <span class="dot" :class="connDot"></span>
-              <span style="font-size:14px;font-weight:500">{{ connLabel }}</span>
-              
+        <div class="metrics-grid" v-if="stateData">
+          <div class="card kpi-card" v-for="ind in stateData.indicators" :key="ind.key">
+            <div class="kpi-label">{{ ind.display_name }}</div>
+            <div class="kpi-value">{{ ind.value }}</div>
+            <div class="kpi-actions">
+              <button class="adj-btn adj-neg" @click="adjust(ind.key, -adjustStep)" type="button">−{{ adjustStep }}</button>
+              <button class="adj-btn adj-neg" @click="adjust(ind.key, -1)" type="button">−1</button>
+              <button class="adj-btn adj-pos" @click="adjust(ind.key, 1)" type="button">+1</button>
+              <button class="adj-btn adj-pos" @click="adjust(ind.key, adjustStep)" type="button">+{{ adjustStep }}</button>
             </div>
-            
           </div>
-          <div class="row" style="gap:8px;flex-shrink:0">
-            <button class="q-btn q-btn-item non-selectable no-outline q-btn--standard q-btn--rectangle q-btn--actionable q-focusable q-hoverable q-btn--no-uppercase"
-                    style="border:1px solid var(--q-primary);color:var(--q-primary);background:transparent"
-                    @click="loadStatus" type="button">
-              <span class="q-focus-helper" tabindex="-1"></span>
-              <span class="q-btn__content text-center col items-center q-anchor--skip justify-center row" style="gap:4px">
-                <i class="q-icon notranslate material-icons" style="font-size:16px">refresh</i>
-                Обновить
+        </div>
+
+        <div class="step-bar" v-if="stateData">
+          <span class="muted">Шаг быстрой корректировки:</span>
+          <input type="number" class="input input-sm" v-model.number="adjustStep" min="1" max="9999" style="width:76px;text-align:center">
+        </div>
+      </section>
+
+      <!-- ═══════════════════════ НАСТРОЙКА ВЫВОДА ═══════════════════════ -->
+      <section v-if="tab==='settings' && cfg" class="section-stack">
+        <!-- Предпросмотр (идентичный Обзору 1-в-1) -->
+        <div class="card led-card">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">Предпросмотр черновика</h2>
+              <span class="card-sub">Обновляется автоматически по мере редактирования</span>
+            </div>
+            <div class="card-head-right">
+              <span v-if="hasDraft" class="badge badge-warn">Черновик</span>
+              <span class="chip-mono">{{ deviceLabel }}</span>
+            </div>
+          </div>
+          <p v-if="previewError" role="alert" class="alert-error">{{ previewError }}</p>
+          <div v-show="!previewError" class="led-stage">
+            <div class="canvas-wrap">
+              <canvas ref="draftCanvas" width="1280" height="480"></canvas>
+            </div>
+          </div>
+        </div>
+
+        <!-- Визуальный конструктор строк -->
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">Строки табло</h2>
+              <span class="card-sub">Перетаскивайте строки и блоки внутри них. До 6 строк на экран.</span>
+            </div>
+            <button class="btn btn-secondary btn-sm" type="button"
+                    :disabled="(cfg.board.rows || []).length >= 6" @click="addRow">
+              <i class="material-icons">add</i>
+              <span>Добавить строку</span>
+            </button>
+          </div>
+
+          <transition-group ref="rowsContainer" name="row-move" tag="div" class="rows-builder">
+            <div v-for="(row, ri) in (cfg.board.rows || [])" :key="rowKey(row)"
+                 class="builder-row"
+                 :class="{ 'is-placeholder': rowDragIdx === ri }">
+
+              <div class="builder-row-inner"
+                   :class="{ 'is-floating': rowDragIdx === ri }"
+                   :style="rowDragIdx === ri ? rowDragStyle : null">
+
+                <div class="builder-row-head">
+                  <div class="builder-row-left builder-drag-zone"
+                       @pointerdown="startRowPointerDrag(ri, $event)"
+                       title="Потяните, чтобы поменять порядок строк">
+                    <span class="drag-handle">
+                      <i class="material-icons">drag_indicator</i>
+                    </span>
+                    <span class="builder-row-num">Строка {{ ri + 1 }}</span>
+                  </div>
+                  <div class="builder-row-controls">
+                    <button class="icon-btn icon-btn-sm" type="button" :disabled="ri === 0"
+                            @click="moveRow(ri, -1)" title="Выше">
+                      <i class="material-icons">arrow_upward</i>
+                    </button>
+                    <button class="icon-btn icon-btn-sm" type="button"
+                            :disabled="ri === (cfg.board.rows || []).length - 1"
+                            @click="moveRow(ri, 1)" title="Ниже">
+                      <i class="material-icons">arrow_downward</i>
+                    </button>
+                    <button class="icon-btn icon-btn-sm icon-btn-danger" type="button"
+                            :disabled="(cfg.board.rows || []).length <= 1"
+                            @click="removeRow(ri)" title="Удалить строку">
+                      <i class="material-icons">delete_outline</i>
+                    </button>
+                  </div>
+                </div>
+
+                <transition-group name="token-move" tag="div" class="builder-tokens">
+                  <div v-if="!row.length" key="empty" class="builder-empty">
+                    Пустая строка (отображается чёрной полосой) — добавьте текст или показатель ниже
+                  </div>
+
+                  <div v-for="(el, ei) in row" :key="elKey(el)"
+                       class="token-chip"
+                       :class="[
+                         'token-chip--' + el.type,
+                         { 'is-dragging': elDrag && elDrag.ri === ri && elDrag.ei === ei }
+                       ]"
+                       draggable="true"
+                       @dragstart="onElDragStart(ri, ei, $event)"
+                       @dragover="onElDragOver(ri, ei, $event)"
+                       @drop="onElDrop($event)"
+                       @dragend="onElDragEnd">
+                    <i class="material-icons token-drag">drag_indicator</i>
+
+                    <template v-if="el.type === 'text'">
+                      <i class="material-icons token-ico">short_text</i>
+                      <input class="token-input" type="text" v-model="el.value"
+                             placeholder="Текст…"
+                             :style="{ width: Math.max(8, Math.min(34, (el.value || '').length + 2)) + 'ch' }">
+                    </template>
+
+                    <template v-else-if="el.type === 'value'">
+                      <i class="material-icons token-ico">tag</i>
+                      <select class="token-select" v-model="el.field">
+                        <option v-for="ind in cfg.indicators" :key="ind.key" :value="ind.key">
+                          {{ ind.display_name }} ({{ metricValue(ind.key) }})
+                        </option>
+                      </select>
+                    </template>
+
+                    <template v-else-if="el.type === 'date'">
+                      <i class="material-icons token-ico">calendar_today</i>
+                      <select class="token-select" v-model="el.format">
+                        <option v-for="[fmt, lbl] in dateFormats" :key="fmt" :value="fmt">{{ lbl }}</option>
+                      </select>
+                    </template>
+
+                    <button type="button" class="token-remove" @click="removeRowElement(ri, ei)" title="Удалить блок">
+                      <i class="material-icons">close</i>
+                    </button>
+                  </div>
+                </transition-group>
+
+                <div class="builder-add-bar">
+                  <button type="button" class="chip-add" @click="addRowElement(ri, 'text')" :disabled="row.length >= 12">
+                    <i class="material-icons">add</i> Текст
+                  </button>
+                  <button type="button" class="chip-add chip-add--val" @click="addRowElement(ri, 'value')" :disabled="row.length >= 12">
+                    <i class="material-icons">add</i> Показатель
+                  </button>
+                  <button type="button" class="chip-add chip-add--date" @click="addRowElement(ri, 'date')" :disabled="row.length >= 12">
+                    <i class="material-icons">add</i> Дата
+                  </button>
+                </div>
+              </div>
+            </div>
+          </transition-group>
+        </div>
+
+        <!-- Параметры шрифта, анимации и яркости -->
+        <div class="card">
+          <div class="card-head">
+            <h2 class="card-title">Оформление и яркость</h2>
+          </div>
+          <div class="params-grid">
+            <label class="field">
+              <span class="field-label">Шрифт</span>
+              <select class="input" v-model="cfg.board.fontname">
+                <option v-for="f in fontOptions" :key="f" :value="f">{{ f }}</option>
+              </select>
+            </label>
+
+            <label class="field">
+              <span class="field-label">Максимальный кегль</span>
+              <input type="number" class="input" v-model.number="cfg.board.fontsize" min="6" max="99">
+              <span class="field-hint">В статичном режиме уменьшается автоматически, если строка не влезает</span>
+            </label>
+
+            <label class="field">
+              <span class="field-label">Выравнивание строк</span>
+              <select class="input" v-model="cfg.board.align">
+                <option value="justify">По ширине (ровные края)</option>
+                <option value="center">По центру</option>
+              </select>
+            </label>
+
+            <label class="field">
+              <span class="field-label">Анимация</span>
+              <select class="input" v-model.number="cfg.board.stunt">
+                <option :value="2">Статично (без анимации)</option>
+                <option :value="3">Выезд влево</option>
+                <option :value="4">Выезд вправо</option>
+                <option :value="5">Выезд вверх</option>
+                <option :value="6">Выезд вниз</option>
+                <option :value="1">Случайная анимация</option>
+              </select>
+            </label>
+
+            <label class="field">
+              <span class="field-label">Яркость экрана ({{ Math.round((cfg.board.screen_brightness / 255) * 100) }}%)</span>
+              <div class="range-row">
+                <input type="range" min="0" max="255" step="1" v-model.number="cfg.board.screen_brightness" class="range-input">
+                <input type="number" class="input input-sm" v-model.number="cfg.board.screen_brightness" min="0" max="255" style="width:68px;text-align:center">
+              </div>
+            </label>
+          </div>
+        </div>
+
+        <!-- Сворачиваемый JSON (дополнительно) -->
+        <div class="card">
+          <div class="card-head json-toggle-head" @click="toggleJsonPanel">
+            <div class="row-inline">
+              <i class="material-icons muted">{{ showJsonPanel ? 'expand_less' : 'expand_more' }}</i>
+              <h2 class="card-title">JSON-конфигурация (дополнительно)</h2>
+            </div>
+            <div class="row-inline" @click.stop>
+              <input ref="configFile" hidden type="file" accept=".json,application/json" @change="importConfig">
+              <button class="btn btn-secondary btn-sm" type="button" :disabled="importing || saving" @click="configFile.click()">
+                <i class="material-icons">upload_file</i> Загрузить
+              </button>
+              <button class="btn btn-secondary btn-sm" type="button" @click="downloadConfig">
+                <i class="material-icons">download</i> Скачать
+              </button>
+            </div>
+          </div>
+          <p v-if="importError" role="alert" class="alert-error" style="margin-top:8px">{{ importError }}</p>
+          <div v-if="showJsonPanel" class="json-panel-body">
+            <div class="json-toolbar">
+              <span class="json-status" :class="{ 'json-status--error': jsonError }">
+                {{ jsonError || 'JSON проверен' }}
               </span>
+              <button class="btn btn-secondary btn-sm" type="button" @click="formatJson" :disabled="!!jsonError">Форматировать</button>
+            </div>
+            <textarea ref="jsonTextarea" aria-label="Конфигурация JSON"></textarea>
+          </div>
+        </div>
+
+        <!-- Панель сохранения -->
+        <div class="save-bar" :class="{ 'save-bar--dirty': hasDraft }">
+          <div class="save-bar-status">
+            <i class="material-icons" :class="hasDraft ? 'text-warn' : 'text-ok'">
+              {{ hasDraft ? 'edit_note' : 'check_circle' }}
+            </i>
+            <span>{{ hasDraft ? 'Есть несохранённые изменения' : 'Все изменения применены к табло' }}</span>
+          </div>
+          <div class="row-inline">
+            <button v-if="hasDraft" class="btn btn-ghost" @click="discardDraft" type="button">
+              <i class="material-icons">undo</i> Сбросить
+            </button>
+            <button class="btn btn-primary"
+                    :disabled="saving || importing || !hasDraft || !!jsonError || jsonChecking"
+                    @click="save" type="button">
+              <i class="material-icons" :class="{ spin: saving }">{{ saving ? 'sync' : 'check' }}</i>
+              {{ saving ? 'Применение…' : 'Применить к табло' }}
             </button>
           </div>
         </div>
-      </div>
+      </section>
 
-      
-      <div class="my-tabs">
-        <div class="my-tab" :class="{ active: tab==='overview' }" @click="tab='overview'">Обзор</div>
-        <div class="my-tab" :class="{ active: tab==='settings' }" @click="tab='settings'">Настройка вывода</div>
-        <div class="my-tab" :class="{ active: tab==='connection' }" @click="tab='connection'">Подключение</div>
-      </div>
+      <!-- ═══════════════════════ ПОКАЗАТЕЛИ И СОБЫТИЯ ═══════════════════════ -->
+      <section v-if="tab==='metrics'" class="section-stack">
+        <datalist id="metric-event-types">
+          <option v-for="event in eventTypeList" :key="event" :value="event"></option>
+        </datalist>
 
-      
-      <template v-if="tab==='overview'">
+        <div class="page-head">
+          <div>
+            <h2 class="page-title">Показатели и события</h2>
+            <p class="card-sub">Правила применяются сразу после сохранения.</p>
+          </div>
+          <div class="row-inline">
+            <button class="btn btn-secondary btn-sm" type="button" @click="refreshMetrics">
+              <i class="material-icons">refresh</i> Обновить
+            </button>
+            <button class="btn btn-primary btn-sm" type="button" @click="startNewIndicator">
+              <i class="material-icons">add</i> Добавить показатель
+            </button>
+          </div>
+        </div>
 
-        
-        <div class="row q-col-gutter-md q-mb-md" v-if="stateData">
-          <div class="col-12 col-sm-4" v-for="ind in stateData.indicators" :key="ind.key">
-            <div class="q-card" style="border-radius:4px">
-              <div class="q-card__section q-card__section--vert">
-                <div style="font-size:11px;font-weight:500;color:#9e9e9e;text-transform:uppercase;letter-spacing:.8px;margin-bottom:8px">{{ ind.display_name }}</div>
-                <div style="font-size:56px;font-weight:300;color:var(--q-primary);line-height:1;letter-spacing:-1px">{{ ind.value }}</div>
-                <div style="display:flex;align-items:center;gap:4px;margin-top:10px;flex-wrap:wrap">
-                  <button class="adj-btn adj-neg" @click="adjust(ind.key, -adjustStep)" type="button">−{{ adjustStep }}</button>
-                  <button class="adj-btn adj-neg" @click="adjust(ind.key, -1)" type="button">−1</button>
-                  <button class="adj-btn adj-pos" @click="adjust(ind.key, 1)" type="button">+1</button>
-                  <button class="adj-btn adj-pos" @click="adjust(ind.key, adjustStep)" type="button">+{{ adjustStep }}</button>
-                  <input type="number" class="form-input" v-model.number="adjustStep" min="1" max="9999" style="width:4.5em;text-align:center" title="Шаг">
+        <div v-if="!catalog" class="card muted" style="text-align:center;padding:32px">Загрузка показателей…</div>
+
+        <article v-for="ind in catalog?.indicators || []" :key="ind.key" class="card metric-card">
+          <div class="metric-head">
+            <div class="metric-identity">
+              <template v-if="editForm && editForm.key === ind.key">
+                <form class="metric-edit-form" @submit.prevent="submitEdit">
+                  <label class="field">
+                    <span class="field-label">Название</span>
+                    <input ref="editName" class="input" required maxlength="120" v-model.trim="editForm.display_name">
+                  </label>
+                  <label class="field">
+                    <span class="field-label">Когда сбрасывать</span>
+                    <select class="input" v-model="editForm.kind">
+                      <option value="daily">В начале нового дня</option>
+                      <option value="gauge">Не сбрасывать автоматически</option>
+                    </select>
+                  </label>
+                  <div class="row-inline">
+                    <button class="btn btn-primary btn-sm" type="submit" :disabled="savingEvent || !editForm.display_name">Сохранить</button>
+                    <button class="btn btn-ghost btn-sm" type="button" @click="editForm=null">Отмена</button>
+                  </div>
+                </form>
+              </template>
+              <template v-else>
+                <div class="row-inline">
+                  <button type="button" class="metric-name-btn" @click="editIndicator(ind)">
+                    {{ ind.display_name }}
+                    <i class="material-icons">edit</i>
+                  </button>
+                  <span class="chip-mono">{{ ind.key }}</span>
+                  <span v-if="!ind.enabled" class="badge badge-warn">Отключён</span>
                 </div>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        
-        <div class="q-card" style="border-radius:4px">
-          <div class="q-card__section q-card__section--vert">
-            <div class="row items-center justify-between q-mb-md">
-              <div class="row items-center" style="gap:8px;font-size:13px;font-weight:500;color:#424242;text-transform:uppercase;letter-spacing:.8px">
-                <i class="q-icon notranslate material-icons" style="font-size:16px;color:var(--q-primary)">preview</i>
-                Предпросмотр табло
-              </div>
-              <div class="row items-center" style="gap:8px">
-                <span style="font-size:12px;color:#9e9e9e">{{ deviceLabel }}</span>
-                <button class="q-btn q-btn-item non-selectable no-outline q-btn--flat q-btn--round q-btn--actionable q-focusable q-hoverable"
-                        @click="loadPreview" title="Обновить превью" type="button" style="width:32px;height:32px">
-                  <span class="q-focus-helper"></span>
-                  <span class="q-btn__content text-center col items-center q-anchor--skip justify-center row">
-                    <i class="q-icon notranslate material-icons" style="font-size:18px">refresh</i>
-                  </span>
-                </button>
-              </div>
-            </div>
-            <div class="canvas-wrap">
-              <canvas ref="cvs" width="1024" height="384"></canvas>
-            </div>
-          </div>
-        </div>
-
-      </template>
-
-      
-      <template v-if="tab==='settings' && cfg">
-
-        
-        <div class="q-card q-mb-md" style="border-radius:4px">
-          <div class="q-card__section q-card__section--vert">
-            <div style="font-size:13px;font-weight:500;color:#424242;text-transform:uppercase;letter-spacing:.8px;margin-bottom:12px">
-              Верхняя панель
-            </div>
-            <div class="form-row">
-              <label class="form-label"><input type="checkbox" class="form-input" v-model="cfg.board.top_panel.enabled"> Показывать верхнюю панель</label>
-            </div>
-            <div class="form-row">
-              <label class="form-label"><input type="checkbox" class="form-input" v-model="cfg.board.top_panel.show_clock"> Дата и время</label>
-              <input class="form-input" v-model="cfg.board.top_panel.datetime_format" placeholder="формат strftime" style="width:12em">
-            </div>
-            <div class="form-row">
-              <label class="form-label"><input type="checkbox" class="form-input" v-model="cfg.board.top_panel.show_online"> Индикатор онлайн</label>
-              <span style="font-size:13px;color:#757575">онлайн:</span>
-              <input class="form-input" v-model="cfg.board.top_panel.online_text" style="width:5em">
-              <span style="font-size:13px;color:#757575">офлайн:</span>
-              <input class="form-input" v-model="cfg.board.top_panel.offline_text" style="width:5em">
-            </div>
-            <div class="form-row">
-              <span class="form-label">Текст</span>
-              <input class="form-input" v-model="cfg.board.top_panel.text" style="width:18em">
-            </div>
-            <div class="form-row">
-              <span class="form-label">Выравнивание</span>
-              <select class="form-input" v-model="cfg.board.top_panel.align">
-                <option value="left">слева</option>
-                <option value="center">по центру</option>
-                <option value="right">справа</option>
-              </select>
-              <span style="font-size:13px;color:#757575;margin-left:12px">Шрифт</span>
-              <input class="form-input" v-model="cfg.board.top_panel.fontname" list="fonts" style="width:12em">
-              <span style="font-size:13px;color:#757575">Кегль</span>
-              <input type="number" class="form-input" v-model.number="cfg.board.top_panel.fontsize" min="6" max="99">
-              <span style="font-size:13px;color:#757575">Высота</span>
-              <input type="number" class="form-input" v-model.number="cfg.board.top_panel.height" min="8" max="48">
-            </div>
-            <div class="form-row">
-              <span class="form-label">Цвет</span>
-              <input class="form-input" v-model="cfg.board.top_panel.color" list="colors" style="width:13em">
-              <input type="color" class="color-pick"
-                     :value="argbToHex(cfg.board.top_panel.color)"
-                     @input="cfg.board.top_panel.color = hexToArgb($event.target.value, cfg.board.top_panel.color)">
-              <span style="font-size:13px;color:#757575;margin-left:12px">Яркость</span>
-              <input type="number" class="form-input" v-model.number="cfg.board.top_panel.brightness" min="0" max="255">
-              <span style="font-size:13px;color:#757575;margin-left:12px">Анимация</span>
-              <input type="number" class="form-input" v-model.number="cfg.board.top_panel.stunt" min="0" max="100">
-            </div>
-          </div>
-        </div>
-
-        
-        <div class="q-card q-mb-md" style="border-radius:4px">
-          <div class="q-card__section q-card__section--vert">
-            <div style="font-size:13px;font-weight:500;color:#424242;text-transform:uppercase;letter-spacing:.8px;margin-bottom:12px">
-              Общие параметры строк
-            </div>
-            <div class="form-row">
-              <span class="form-label">Выравнивание</span>
-              <select class="form-input" v-model="cfg.board.align">
-                <option value="left">слева</option>
-                <option value="center">по центру</option>
-                <option value="right">справа</option>
-              </select>
-              <span style="font-size:13px;color:#757575;margin-left:12px">Столбцы</span>
-              <select class="form-input" v-model.number="cfg.board.columns">
-                <option :value="1">1</option>
-                <option :value="2">2</option>
-              </select>
-            </div>
-            <div class="form-row">
-              <span class="form-label">Шрифт</span>
-              <input class="form-input" v-model="cfg.board.fontname" list="fonts" style="width:12em">
-              <span style="font-size:13px;color:#757575;margin-left:12px">Кегль</span>
-              <input type="number" class="form-input" v-model.number="cfg.board.fontsize" min="6" max="99">
-              <span style="font-size:13px;color:#757575;margin-left:12px">Анимация</span>
-              <input type="number" class="form-input" v-model.number="cfg.board.stunt" min="0" max="100">
-            </div>
-          </div>
-        </div>
-
-        
-        <div class="q-card q-mb-md" style="border-radius:4px">
-          <div class="q-card__section q-card__section--vert">
-            <div class="row items-center justify-between q-mb-md">
-              <div class="row items-center" style="gap:12px">
-                <div style="font-size:13px;font-weight:500;color:#424242;text-transform:uppercase;letter-spacing:.8px">
-                  Показатели
+                <div class="card-sub" style="margin-top:4px">
+                  {{ ind.kind === 'daily' ? 'За день · сброс в начале нового дня' : 'Текущее значение · сохраняется при смене дня' }}
                 </div>
-                <button class="q-btn q-btn-item non-selectable no-outline q-btn--standard q-btn--rectangle q-btn--actionable q-focusable q-hoverable q-btn--no-uppercase"
-                        style="border:1px solid var(--q-primary);color:var(--q-primary);background:transparent"
-                        @click="openEventModal" type="button">
-                  <span class="q-focus-helper" tabindex="-1"></span>
-                  <span class="q-btn__content text-center col items-center q-anchor--skip justify-center row" style="gap:5px">
-                    <i class="q-icon notranslate material-icons" style="font-size:16px">insights</i>
-                    Конструктор показателей
-                  </span>
-                </button>
-              </div>
-              <span style="font-size:12px;color:#9e9e9e;display:flex;align-items:center;gap:4px">
-                <i class="q-icon notranslate material-icons" style="font-size:15px">drag_indicator</i>
-                Перетащите для изменения порядка
-              </span>
+              </template>
             </div>
-            <div class="line-cards"
-                 :style="{ gridTemplateColumns: 'repeat(' + (Number(cfg.board.columns) === 2 ? 2 : 1) + ', minmax(0, 1fr))' }">
-              <div v-for="(ln, i) in linesWithMeta" :key="ln.key"
-                   class="line-card"
-                   :class="{ dragging: dragIndex===i, 'drag-over': dragOverIndex===i && dragIndex!==null && dragIndex!==i, disabled: !cfg.board.lines[i].enabled }"
-                   @dragover.prevent="onDragOver(i)" @dragenter.prevent @drop="onDrop(i)">
-                <span class="drag-handle material-icons" draggable="true"
-                      @dragstart="onDragStart(i, $event)" @dragend="onDragEnd"
-                      title="Перетащить">drag_indicator</span>
-                <span class="line-card__title">{{ ln.display_name }}</span>
+            <div class="metric-current">
+              <span class="card-sub">Сейчас</span>
+              <strong>{{ metricValue(ind.key) }}</strong>
+            </div>
+          </div>
 
-                
-                <label class="line-card__quick" style="cursor:pointer">
-                  <input type="checkbox" class="form-input" v-model="cfg.board.lines[i].enabled">
-                  Показывать
+          <div class="rules-list">
+            <div class="rules-head">
+              <span>Событие VIDEOFOR</span>
+              <span>Действие</span>
+              <span></span>
+            </div>
+            <div v-for="rule in triggersByIndicator[ind.key] || []" :key="rule.event_type" class="rule-row">
+              <code>{{ rule.event_type }}</code>
+              <span>{{ ruleText(rule.op) }}</span>
+              <button type="button" class="link-btn danger" @click="detachRule(rule.event_type, ind.key)">Удалить</button>
+            </div>
+            <div v-if="!(triggersByIndicator[ind.key] || []).length" class="muted" style="font-size:13px;padding:10px 0">
+              Правила не настроены
+            </div>
+          </div>
+
+          <div style="margin-top:12px">
+            <button v-if="!bindForm || bindForm.indicator_key !== ind.key" type="button"
+                    class="btn btn-secondary btn-sm" @click="openTrigger(ind)">
+              <i class="material-icons">add</i> Добавить правило
+            </button>
+          </div>
+
+          <form v-if="bindForm && bindForm.indicator_key === ind.key" class="inline-form" @submit.prevent="submitBind">
+            <div class="params-grid">
+              <label class="field">
+                <span class="field-label">Тип события VIDEOFOR</span>
+                <input class="input" required v-model.trim="bindForm.event_type" list="metric-event-types"
+                       autocomplete="off" placeholder="Выберите или введите свой">
+              </label>
+              <label class="field">
+                <span class="field-label">Действие</span>
+                <select class="input" v-model="bindForm.op">
+                  <option value="inc">Прибавить значение события</option>
+                  <option value="dec">Вычесть значение события</option>
+                  <option value="set">Установить значение события</option>
+                </select>
+              </label>
+            </div>
+            <p class="field-hint" style="margin:8px 0">{{ ruleExample(ind.key, bindForm.op) }}</p>
+            <div class="row-inline">
+              <button class="btn btn-primary btn-sm" type="submit" :disabled="savingEvent || !bindForm.event_type">Сохранить правило</button>
+              <button class="btn btn-ghost btn-sm" type="button" @click="bindForm=null">Отмена</button>
+            </div>
+          </form>
+        </article>
+
+        <article v-if="createForm" ref="newIndicatorCard" class="card metric-card--new">
+          <div class="card-head">
+            <div>
+              <h3 class="card-title">Новый показатель</h3>
+              <span class="card-sub">Заполните карточку и сохраните её</span>
+            </div>
+          </div>
+          <form @submit.prevent="submitCreate">
+            <div class="params-grid">
+              <label class="field">
+                <span class="field-label">Название</span>
+                <input ref="newIndicatorName" class="input" required maxlength="120"
+                       v-model.trim="createForm.display_name" placeholder="Например, автомобили на площадке">
+              </label>
+              <label class="field">
+                <span class="field-label">Когда сбрасывать</span>
+                <select class="input" v-model="createForm.kind">
+                  <option value="daily">В начале нового дня</option>
+                  <option value="gauge">Не сбрасывать автоматически</option>
+                </select>
+              </label>
+              <label class="field">
+                <span class="field-label">Первое событие (необязательно)</span>
+                <input class="input" v-model.trim="createForm.event_type" list="metric-event-types"
+                       placeholder="Выберите или введите свой">
+              </label>
+              <label class="field">
+                <span class="field-label">Действие</span>
+                <select class="input" v-model="createForm.op">
+                  <option value="inc">Прибавить значение события</option>
+                  <option value="dec">Вычесть значение события</option>
+                  <option value="set">Установить значение события</option>
+                </select>
+              </label>
+            </div>
+            <div class="row-inline" style="margin-top:16px">
+              <button type="submit" class="btn btn-primary btn-sm" :disabled="savingEvent || !createForm.display_name">Создать показатель</button>
+              <button class="btn btn-ghost btn-sm" type="button" @click="createForm=null">Отмена</button>
+            </div>
+          </form>
+        </article>
+
+        <section class="card">
+          <div class="card-head">
+            <div>
+              <h3 class="card-title">Необработанные события</h3>
+              <span class="card-sub">Сервис получил эти события, но правила для них пока не настроены</span>
+            </div>
+          </div>
+          <div v-if="catalog && !unmappedRequests.length" class="muted" style="font-size:13px">
+            Необработанных событий пока нет
+          </div>
+          <div v-for="event in unmappedRequests" :key="event.event_type" class="unmatched-item">
+            <div class="unmatched-top">
+              <div>
+                <code>{{ event.event_type }}</code>
+                <span class="card-sub" style="margin-left:10px">Получено {{ event.count }} · Последнее: {{ event.last_value }}</span>
+              </div>
+              <button class="btn btn-secondary btn-sm" type="button" @click="openUnmatched(event)">Привязать</button>
+            </div>
+            <form v-if="unmatchedForm && unmatchedForm.event_type === event.event_type"
+                  class="inline-form" @submit.prevent="submitUnmatched">
+              <div class="params-grid">
+                <label class="field">
+                  <span class="field-label">Показатель</span>
+                  <select class="input" v-model="unmatchedForm.indicator_key" required>
+                    <option value="" disabled>Выберите показатель</option>
+                    <option v-for="ind in catalog.indicators" :value="ind.key" :key="ind.key">{{ ind.display_name }}</option>
+                  </select>
                 </label>
-                <div class="line-card__quick">
-                  <span style="color:#757575">Цвет</span>
-                  <input type="color" class="color-pick"
-                         :value="argbToHex(cfg.board.lines[i].color)"
-                         @input="cfg.board.lines[i].color = hexToArgb($event.target.value, cfg.board.lines[i].color)">
-                  <input class="form-input" v-model="cfg.board.lines[i].color" list="colors" style="width:9em">
-                </div>
-                <span class="th-badge badge-threshold" v-if="cfg.board.lines[i].threshold" spellcheck="false">
-                  <i class="q-icon notranslate material-icons" style="font-size:13px">warning_amber</i>
-                  {{ cfg.board.lines[i].threshold.op }} {{ cfg.board.lines[i].threshold.value }}
-                  <template v-if="cfg.board.lines[i].threshold.duration_seconds">· {{ cfg.board.lines[i].threshold.duration_seconds }}с</template>
-                </span>
-
-                <button class="icon-btn" @click="openLineModal(i)" title="Настроить показатель" type="button">
-                  <i class="q-icon notranslate material-icons" style="font-size:20px">tune</i>
-                </button>
+                <label class="field">
+                  <span class="field-label">Действие</span>
+                  <select class="input" v-model="unmatchedForm.op">
+                    <option value="inc">Прибавить значение события</option>
+                    <option value="dec">Вычесть значение события</option>
+                    <option value="set">Установить значение события</option>
+                  </select>
+                </label>
               </div>
+              <div class="row-inline" style="margin-top:12px">
+                <button class="btn btn-primary btn-sm" type="submit" :disabled="savingEvent || !unmatchedForm.indicator_key">Сохранить правило</button>
+                <button class="btn btn-ghost btn-sm" type="button" @click="unmatchedForm=null">Отмена</button>
+              </div>
+            </form>
+          </div>
+        </section>
+      </section>
+
+      <!-- ═══════════════════════ ПОДКЛЮЧЕНИЕ ═══════════════════════ -->
+      <section v-if="tab==='connection'" class="section-stack">
+        <div class="card">
+          <div class="card-head">
+            <h2 class="card-title">Параметры подключения</h2>
+            <div class="row-inline">
+              <button class="icon-btn" @click="loadStatus" title="Обновить статус" type="button">
+                <i class="material-icons">refresh</i>
+              </button>
+              <button class="icon-btn" @click="reconnect" title="Переподключить" type="button">
+                <i class="material-icons">settings_ethernet</i>
+              </button>
             </div>
           </div>
-        </div>
 
-        
-        <div class="q-card q-mb-md" style="border-radius:4px">
-          <div class="q-card__section q-card__section--vert">
-            <div style="font-size:13px;font-weight:500;color:#424242;text-transform:uppercase;letter-spacing:.8px;margin-bottom:12px">
-              Базовая яркость
-            </div>
-            <div class="form-row">
-              <span class="form-label">Базовая яркость экрана</span>
-              <input type="range" min="0" max="255" step="1"
-                     v-model.number="cfg.board.screen_brightness"
-                     style="width:180px;cursor:pointer">
-              <input type="number" class="form-input" v-model.number="cfg.board.screen_brightness"
-                     min="0" max="255" style="width:4.5em">
-            </div>
+          <div class="conn-banner">
+            <span class="dot" :class="connDot"></span>
+            <span style="font-weight:500">{{ connLabel }}</span>
+            <span v-if="status?.url" class="chip-mono">{{ status.url }}</span>
           </div>
-        </div>
 
-        
-        <div class="row" style="gap:12px;margin-bottom:24px">
-          <button class="q-btn q-btn-item non-selectable no-outline q-btn--standard q-btn--rectangle bg-primary text-white q-btn--actionable q-focusable q-hoverable q-btn--no-uppercase"
-                  :disabled="saving" @click="save" type="button">
-            <span class="q-focus-helper" tabindex="-1"></span>
-            <span class="q-btn__content text-center col items-center q-anchor--skip justify-center row" style="gap:6px">
-              <i class="q-icon notranslate material-icons" :class="{ spin: saving }" style="font-size:16px">{{ saving ? 'sync' : 'save' }}</i>
-              {{ saving ? 'Сохранение...' : 'Сохранить' }}
-            </span>
-          </button>
-          <button class="q-btn q-btn-item non-selectable no-outline q-btn--standard q-btn--rectangle q-btn--actionable q-focusable q-hoverable q-btn--no-uppercase"
-                  style="border:1px solid var(--q-primary);color:var(--q-primary);background:transparent"
-                  @click="saveAndPush" type="button">
-            <span class="q-focus-helper" tabindex="-1"></span>
-            <span class="q-btn__content text-center col items-center q-anchor--skip justify-center row" style="gap:6px">
-              <i class="q-icon notranslate material-icons" style="font-size:16px">send</i>
-              Сохранить и применить
-            </span>
-          </button>
-          <button v-if="hasDraft"
-                  class="q-btn q-btn-item non-selectable no-outline q-btn--standard q-btn--rectangle q-btn--actionable q-focusable q-hoverable q-btn--no-uppercase"
-                  style="border:1px solid #757575;color:#757575;background:transparent"
-                  @click="discardDraft" type="button">
-            <span class="q-focus-helper" tabindex="-1"></span>
-            <span class="q-btn__content text-center col items-center q-anchor--skip justify-center row" style="gap:6px">
-              <i class="q-icon notranslate material-icons" style="font-size:16px">undo</i>
-              Сбросить черновик
-            </span>
-          </button>
-          <span v-if="hasDraft" class="row items-center" style="gap:4px;font-size:12px;color:#f2c037">
-            <i class="q-icon notranslate material-icons" style="font-size:16px">edit_note</i>
-            Есть несохранённые изменения
-          </span>
-        </div>
+          <div class="conn-form-stack">
+            <div class="field">
+              <span class="field-label">API-ключ</span>
+              <div class="row-inline">
+                <input class="input" v-model="apiKey" @change="saveApiKey" type="password"
+                       placeholder="X-API-Key, если включён на сервере" style="flex:1">
+                <button class="btn btn-ghost btn-danger-outline btn-sm" type="button" @click="logout">Выйти</button>
+              </div>
+            </div>
 
-      </template>
-
-      <template v-if="tab==='connection'">
-        <div class="q-card q-mb-md" style="border-radius:4px">
-          <div class="q-card__section q-card__section--vert">
-            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px">
-              <span style="font-size:13px;font-weight:500;color:#424242;text-transform:uppercase;letter-spacing:.8px">Параметры подключения</span>
-              <div class="row items-center" style="gap:4px">
-                <button class="icon-btn" @click="loadStatus" title="Обновить статус" type="button">
-                  <i class="q-icon notranslate material-icons" style="font-size:18px">refresh</i>
+            <template v-if="connForm">
+              <div class="params-grid" style="margin-top:8px">
+                <label class="field">
+                  <span class="field-label">URL шлюза (ESP32)</span>
+                  <input class="input" v-model="connForm.url" placeholder="http://192.0.2.10">
+                </label>
+                <label class="field">
+                  <span class="field-label">Токен</span>
+                  <input class="input" type="password" v-model="connForm.token"
+                         :placeholder="connForm.has_token ? 'Сохранён (введите новый для замены)' : 'необязательно'">
+                </label>
+                <label class="field">
+                  <span class="field-label">IP матрицы</span>
+                  <input class="input" v-model="connForm.matrix_ip" placeholder="192.0.2.20">
+                </label>
+                <label class="field">
+                  <span class="field-label">Пароль матрицы</span>
+                  <input class="input" type="password" v-model="connForm.matrix_pass"
+                         :placeholder="connForm.has_matrix_pass ? 'Сохранён (введите новый для замены)' : 'Пароль матрицы'">
+                </label>
+              </div>
+              <div class="row-inline" style="margin-top:12px">
+                <button class="btn btn-primary btn-sm" :disabled="savingConn" @click="saveConn" type="button">
+                  <i class="material-icons" :class="{ spin: savingConn }">{{ savingConn ? 'sync' : 'save' }}</i>
+                  Сохранить и переподключить
                 </button>
-                <button class="icon-btn" @click="reconnect" title="Переподключить" type="button">
-                  <i class="q-icon notranslate material-icons" style="font-size:18px">settings_ethernet</i>
-                </button>
+                <button class="btn btn-ghost btn-sm" @click="connForm=null" type="button">Отмена</button>
               </div>
-            </div>
-            <div style="display:flex;align-items:center;gap:12px;margin-bottom:14px;padding:8px 10px;background:#f5f5f5;border-radius:4px;font-size:13px">
-              <span class="dot" :class="connDot"></span>
-              <span>{{ connLabel }}</span>
-              <span v-if="status?.url" style="font-family:monospace;color:#757575;margin-left:4px">{{ status.url }}</span>
-            </div>
-            <div class="form-row" style="margin-bottom:14px">
-              <span class="form-label">API-ключ</span>
-              <input class="form-input" v-model="apiKey" @change="saveApiKey" type="password"
-                     placeholder="X-API-Key, если включён на сервере" style="flex:1;min-width:0">
-            </div>
-            <div v-if="connForm" style="display:flex;flex-direction:column;gap:0">
-              <div class="form-row">
-                <span class="form-label">URL шлюза</span>
-                <input class="form-input" v-model="connForm.url" placeholder="http://192.0.2.10" style="flex:1;min-width:0">
-              </div>
-              <div class="form-row">
-                <span class="form-label">Токен</span>
-                <input class="form-input" v-model="connForm.token" placeholder="необязательно" style="flex:1;min-width:0">
-              </div>
-              <div class="form-row">
-                <span class="form-label">IP табло</span>
-                <input class="form-input" v-model="connForm.matrix_ip" placeholder="192.0.2.20" style="flex:1;min-width:0">
-              </div>
-              <div class="form-row">
-                <span class="form-label">Пароль табло</span>
-                <input class="form-input" v-model="connForm.matrix_pass" placeholder="Пароль матрицы" style="flex:1;min-width:0">
-              </div>
-              <div class="row" style="gap:8px;margin-top:8px">
-                <button class="q-btn q-btn-item non-selectable no-outline q-btn--standard q-btn--rectangle bg-primary text-white q-btn--actionable q-focusable q-hoverable q-btn--no-uppercase"
-                        :disabled="savingConn" @click="saveConn" type="button">
-                  <span class="q-focus-helper" tabindex="-1"></span>
-                  <span class="q-btn__content text-center col items-center q-anchor--skip justify-center row" style="gap:6px">
-                    <i class="q-icon notranslate material-icons" :class="{ spin: savingConn }" style="font-size:16px">{{ savingConn ? 'sync' : 'save' }}</i>
-                    Сохранить и переподключить
-                  </span>
-                </button>
-                <button class="link-btn" @click="connForm=null" type="button">Отмена</button>
-              </div>
-            </div>
-            <div v-else>
-              <button class="q-btn q-btn-item non-selectable no-outline q-btn--standard q-btn--rectangle q-btn--actionable q-focusable q-hoverable q-btn--no-uppercase"
-                      style="border:1px solid var(--q-primary);color:var(--q-primary);background:transparent"
-                      @click="openConnForm" type="button">
-                <span class="q-focus-helper" tabindex="-1"></span>
-                <span class="q-btn__content text-center col items-center q-anchor--skip justify-center row" style="gap:4px">
-                  <i class="q-icon notranslate material-icons" style="font-size:16px">edit</i>
-                  Изменить параметры
-                </span>
+            </template>
+            <div v-else style="margin-top:6px">
+              <button class="btn btn-secondary btn-sm" @click="openConnForm" type="button">
+                <i class="material-icons">edit</i> Изменить адреса шлюза и матрицы
               </button>
             </div>
           </div>
         </div>
 
-        <div class="q-card" style="border-radius:4px">
-          <div class="q-card__section q-card__section--vert">
-            <div style="display:flex;align-items:center;gap:12px;margin-bottom:12px">
-              <span style="font-size:13px;font-weight:500;color:#424242;text-transform:uppercase;letter-spacing:.8px">Журнал доставки</span>
-              <select v-model="pushLogFilter" class="form-input" style="font-size:12px;padding:2px 6px;height:auto;min-width:0;width:auto">
-                <option value="">все</option>
+        <div class="card">
+          <div class="card-head">
+            <div class="row-inline">
+              <h2 class="card-title">Журнал доставки</h2>
+              <select v-model="pushLogFilter" class="input input-sm" style="width:auto">
+                <option value="">Все события</option>
                 <option value="event">Событие</option>
                 <option value="push">Ручная отправка</option>
                 <option value="config">Сохранение настроек</option>
@@ -527,419 +670,71 @@
                 <option value="reload">Перезагрузка</option>
                 <option value="startup">Запуск</option>
               </select>
-              <span style="font-size:12px;color:#9e9e9e;margin-left:auto">{{ filteredPushLog.length }} записей</span>
             </div>
-            <div v-if="!filteredPushLog.length" style="font-size:13px;color:#9e9e9e">Нет записей</div>
-            <div v-for="entry in pagedPushLog" :key="entry.at + entry.trigger" style="font-size:13px;padding:4px 0;border-bottom:1px solid #f5f5f5;display:flex;gap:12px;align-items:center">
-              <span style="font-family:monospace;color:#9e9e9e;flex-shrink:0">{{ entry.at }}</span>
-              <span class="th-badge" style="font-size:11px;padding:2px 6px;flex-shrink:0" :title="entry.trigger">{{ triggerLabel(entry.trigger) }}</span>
-              <span :style="{ color: entry.ok ? '#388e3c' : '#c62828' }" style="flex-shrink:0">{{ entry.ok ? 'OK' : 'ОШИБКА' }}</span>
-              <span v-if="entry.details" style="color:#616161;font-size:12px">{{ entry.details }}</span>
-              <span v-if="!entry.ok" style="color:#c62828;font-size:12px">{{ entry.error }}</span>
-            </div>
-            <div v-if="filteredPushLog.length > pushLogPerPage" style="display:flex;align-items:center;gap:8px;margin-top:10px;font-size:13px">
-              <button class="icon-btn" :disabled="pushLogPage<=1" @click="pushLogPage--" type="button">
-                <i class="q-icon notranslate material-icons" style="font-size:18px">chevron_left</i>
-              </button>
-              <span style="color:#757575">{{ pushLogPage }} / {{ pushLogTotalPages }}</span>
-              <button class="icon-btn" :disabled="pushLogPage>=pushLogTotalPages" @click="pushLogPage++" type="button">
-                <i class="q-icon notranslate material-icons" style="font-size:18px">chevron_right</i>
-              </button>
+            <span class="card-sub">{{ filteredPushLog.length }} записей</span>
+          </div>
+
+          <div v-if="!filteredPushLog.length" class="muted" style="font-size:13px">Нет записей</div>
+          <div class="log-list">
+            <div v-for="entry in pagedPushLog" :key="entry.at + entry.trigger" class="log-row">
+              <span class="chip-mono">{{ entry.at }}</span>
+              <span class="badge">{{ triggerLabel(entry.trigger) }}</span>
+              <span class="badge" :class="entry.ok ? 'badge-ok' : 'badge-err'">{{ entry.ok ? 'OK' : 'ОШИБКА' }}</span>
+              <span v-if="entry.details" class="card-sub">{{ entry.details }}</span>
+              <span v-if="!entry.ok" class="text-err" style="font-size:12px">{{ entry.error }}</span>
             </div>
           </div>
+          <div v-if="filteredPushLog.length > pushLogPerPage" class="pager">
+            <button class="icon-btn icon-btn-sm" :disabled="pushLogPage<=1" @click="pushLogPage--" type="button">
+              <i class="material-icons">chevron_left</i>
+            </button>
+            <span class="card-sub">{{ pushLogPage }} / {{ pushLogTotalPages }}</span>
+            <button class="icon-btn icon-btn-sm" :disabled="pushLogPage>=pushLogTotalPages" @click="pushLogPage++" type="button">
+              <i class="material-icons">chevron_right</i>
+            </button>
+          </div>
         </div>
-      </template>
-
+      </section>
     </main>
   </div>
 
-  
-  <div class="modal-backdrop" v-if="modalIndex !== null && cfg" @click.self="closeLineModal">
+  <!-- ── Модалка подтверждения ── -->
+  <div class="modal-backdrop" v-if="confirmState" @click.self="confirmNo">
     <div class="modal">
-      <div class="modal__head">
-        <span class="modal__title">Настройка показателя - {{ modalLine.display_name }}</span>
-        <button class="icon-btn" @click="closeLineModal" title="Закрыть" type="button">
-          <i class="q-icon notranslate material-icons">close</i>
-        </button>
-      </div>
-      <div class="modal__body">
-        <div class="modal__section-title">Основное</div>
-        <div class="form-row">
-          <label class="form-label" style="cursor:pointer">
-            <input type="checkbox" class="form-input" v-model="cfg.board.lines[modalIndex].enabled">
-            Показывать на табло
-          </label>
-        </div>
-        <div class="form-row">
-          <span class="form-label">Цвет</span>
-          <input class="form-input" v-model="cfg.board.lines[modalIndex].color" list="colors" style="width:12em">
-          <input type="color" class="color-pick"
-                 :value="argbToHex(cfg.board.lines[modalIndex].color)"
-                 @input="cfg.board.lines[modalIndex].color = hexToArgb($event.target.value, cfg.board.lines[modalIndex].color)">
-        </div>
-        <div class="form-row">
-          <span class="form-label">Яркость</span>
-          <input type="range" min="0" max="255" step="1"
-                 v-model.number="cfg.board.lines[modalIndex].brightness" style="width:160px;cursor:pointer">
-          <input type="number" class="form-input" v-model.number="cfg.board.lines[modalIndex].brightness"
-                 min="0" max="255" style="width:4.5em">
-        </div>
-
-        <div class="modal__section-title">Порог</div>
-        <div class="form-row">
-          <span class="form-label">Значение</span>
-          <input type="number" class="form-input"
-                 :value="cfg.board.lines[modalIndex].threshold?.value ?? ''"
-                 @input="setThreshold(modalIndex,'value',$event.target.value)"
-                 placeholder="нет порога">
-          <select class="form-input"
-                  :value="cfg.board.lines[modalIndex].threshold?.op ?? '>='"
-                  @change="setThreshold(modalIndex,'op',$event.target.value)">
-            <option>>=</option><option>></option>
-            <option><=</option><option><</option>
-            <option>==</option>
-          </select>
-        </div>
-        <div class="form-row">
-          <span class="form-label">Цвет порога</span>
-          <input class="form-input"
-                 :value="cfg.board.lines[modalIndex].threshold?.color ?? '0xffff0000'"
-                 @input="setThreshold(modalIndex,'color',$event.target.value)"
-                 list="colors" style="width:12em">
-          <input type="color" class="color-pick"
-                 :value="argbToHex(cfg.board.lines[modalIndex].threshold?.color ?? '0xffff0000')"
-                 @input="setThreshold(modalIndex,'color',$event.target.value.replace('#','0xff'))">
-        </div>
-        <div class="form-row">
-          <span class="form-label">Красить</span>
-          <select class="form-input"
-                  :value="cfg.board.lines[modalIndex].threshold?.target ?? 'line'"
-                  @change="setThreshold(modalIndex,'target',$event.target.value)">
-            <option value="line">строку</option>
-            <option value="value">число</option>
-          </select>
-        </div>
-          <div class="form-row">
-            <span class="form-label">Длительность, сек</span>
-            <input type="number" class="form-input"
-                   :value="cfg.board.lines[modalIndex].threshold?.duration_seconds ?? 0"
-                   @input="setThreshold(modalIndex,'duration_seconds',+$event.target.value)"
-                   min="0" max="3600" style="width:5em"
-                   title="Строка горит заданным цветом N секунд после срабатывания, затем возвращается к обычному цвету">
-            <span style="font-size:12px;color:#9e9e9e">0 = пока превышен</span>
-          </div>
-      </div>
-      <div class="modal__foot">
-        <button class="q-btn q-btn-item non-selectable no-outline q-btn--standard q-btn--rectangle bg-primary text-white q-btn--actionable q-focusable q-hoverable q-btn--no-uppercase"
-                @click="closeLineModal" type="button">
-          <span class="q-focus-helper" tabindex="-1"></span>
-          <span class="q-btn__content text-center col items-center q-anchor--skip justify-center row" style="gap:6px">
-            <i class="q-icon notranslate material-icons" style="font-size:16px">check</i>
-            Готово
-          </span>
-        </button>
-      </div>
-    </div>
-  </div>
-
-  
-  <div class="modal-backdrop" v-if="eventModalOpen" @click.self="closeEventModal">
-    <div class="modal modal--wide">
-      <div class="modal__head">
-        <span class="modal__title">Конструктор показателей</span>
-        <div class="row items-center" style="gap:4px">
-          <button class="icon-btn" @click="loadCatalog" title="Обновить" type="button">
-            <i class="q-icon notranslate material-icons">refresh</i>
-          </button>
-          <button class="icon-btn" @click="closeEventModal" title="Закрыть" type="button">
-            <i class="q-icon notranslate material-icons">close</i>
-          </button>
-        </div>
-      </div>
-      <div class="modal__body">
-        <div v-if="!catalog" style="padding:24px;text-align:center;color:#9e9e9e">Загрузка…</div>
-        <template v-else>
-
-          
-          <div class="row items-center justify-between" style="margin-top:2px">
-            <div class="modal__section-title" style="margin:0">Показатели</div>
-            <button class="link-btn" v-if="!createForm" @click="openCreate()" type="button">+ Создать показатель</button>
-          </div>
-
-          
-          <div class="add-form" v-if="createForm" style="margin-top:8px">
-            <div style="font-weight:500;font-size:13px">Новый показатель</div>
-            <div class="form-row">
-              <span class="form-label">Название</span>
-              <input class="form-input" v-model="createForm.display_name" placeholder="напр. Транспорт за день" style="flex:1;min-width:0">
-            </div>
-            <div class="form-row">
-              <span class="form-label">Ключ</span>
-              <input class="form-input" v-model="createForm.key" placeholder="latin_key" style="font-family:monospace;width:14em">
-            </div>
-            <div class="form-row">
-              <span class="form-label">Тип</span>
-              <select class="form-input" v-model="createForm.kind">
-                <option value="daily">за день</option>
-                <option value="gauge">текущее</option>
-              </select>
-            </div>
-            <div class="modal__section-title" style="margin:8px 0 0">Привязать запрос (необязательно)</div>
-            <div class="form-row">
-              <span class="form-label">Тип запроса</span>
-              <input class="form-input" v-model="createForm.event_type" list="evt-types" placeholder="event_type" style="flex:1;min-width:0">
-            </div>
-            <div class="form-row">
-              <span class="form-label">Операция</span>
-              <select class="form-input" v-model="createForm.op" style="width:9em">
-                <option value="inc">+value</option><option value="dec">−value</option><option value="set">=value</option>
-              </select>
-              <span class="form-label" style="width:auto;margin-left:8px">Локация</span>
-              <input class="form-input" v-model="createForm.checkpoint" placeholder="любая" style="flex:1;min-width:0">
-            </div>
-            <div class="row" style="gap:8px">
-              <button class="q-btn q-btn-item non-selectable no-outline q-btn--standard q-btn--rectangle bg-primary text-white q-btn--actionable q-focusable q-hoverable q-btn--no-uppercase"
-                      :disabled="savingEvent || !createForm.key || !createForm.display_name" @click="submitCreate" type="button">
-                <span class="q-focus-helper" tabindex="-1"></span>
-                <span class="q-btn__content text-center col items-center q-anchor--skip justify-center row" style="gap:6px">
-                  <i class="q-icon notranslate material-icons" :class="{ spin: savingEvent }" style="font-size:16px">{{ savingEvent ? 'sync' : 'check' }}</i>
-                  Создать
-                </span>
-              </button>
-              <button class="link-btn" @click="createForm=null" type="button">Отмена</button>
-            </div>
-          </div>
-
-          <div v-if="!catalog.indicators.length" style="padding:10px 0;color:#9e9e9e;font-size:13px">Показателей пока нет.</div>
-          <div class="evt-list">
-            <div class="evt-row" v-for="ind in catalog.indicators" :key="ind.key">
-              <div class="evt-head">
-                <span style="font-weight:600;font-size:14px">{{ ind.display_name }}</span>
-                <span style="font-family:monospace;font-size:12px;color:#9e9e9e">{{ ind.key }}</span>
-                <span class="th-badge badge-configured">{{ ind.kind==='daily' ? 'за день' : 'текущее' }}</span>
-                <span class="th-badge" :class="indStatus(ind)==='displayed' ? 'badge-displayed' : 'badge-none'">
-                  {{ indStatus(ind)==='displayed' ? 'выводится' : 'скрыт' }}
-                </span>
-                <button class="icon-btn" style="margin-left:auto;width:28px;height:28px"
-                        @click="openEdit(ind)" title="Изменить" type="button">
-                  <i class="q-icon notranslate material-icons" style="font-size:18px">edit</i>
-                </button>
-                <button class="icon-btn danger" style="width:28px;height:28px"
-                        @click="deleteIndicator(ind.key, ind.display_name)" title="Удалить" type="button">
-                  <i class="q-icon notranslate material-icons" style="font-size:18px">delete</i>
-                </button>
-              </div>
-
-              <!-- форма редактирования показателя -->
-              <div class="add-form" v-if="editForm && editForm.key===ind.key" style="margin-top:8px">
-                <div style="font-weight:500;font-size:13px">Изменить показатель</div>
-                <div class="form-row">
-                  <span class="form-label">Название</span>
-                  <input class="form-input" v-model="editForm.display_name" style="flex:1;min-width:0">
-                </div>
-                <div class="form-row">
-                  <span class="form-label">Тип</span>
-                  <select class="form-input" v-model="editForm.kind">
-                    <option value="daily">за день (сброс в полночь)</option>
-                    <option value="gauge">текущее (переносится между днями)</option>
-                  </select>
-                  <span style="font-size:13px;color:#757575">Порядок</span>
-                  <input class="form-input" type="number" v-model.number="editForm.sort_order" style="width:6em">
-                </div>
-                <div class="form-row">
-                  <label class="form-label" style="width:auto"><input type="checkbox" class="form-input" v-model="editForm.enabled"> Активен</label>
-                  <span style="font-size:12px;color:#9e9e9e">выключенный показатель не считается и не выводится</span>
-                </div>
-                <div class="row" style="gap:8px">
-                  <button class="q-btn q-btn-item non-selectable no-outline q-btn--standard q-btn--rectangle bg-primary text-white q-btn--actionable q-focusable q-hoverable q-btn--no-uppercase"
-                          :disabled="savingEvent || !editForm.display_name" @click="submitEdit" type="button">
-                    <span class="q-focus-helper" tabindex="-1"></span>
-                    <span class="q-btn__content text-center col items-center q-anchor--skip justify-center row" style="gap:6px">
-                      <i class="q-icon notranslate material-icons" :class="{ spin: savingEvent }" style="font-size:16px">{{ savingEvent ? 'sync' : 'check' }}</i>
-                      Сохранить
-                    </span>
-                  </button>
-                  <button class="link-btn" @click="editForm=null" type="button">Отмена</button>
-                </div>
-              </div>
-
-              <!-- привязанные запросы (триггеры) -->
-              <div class="evt-map" v-for="t in (triggersByIndicator[ind.key] || [])" :key="t.event_type">
-                <i class="q-icon notranslate material-icons" style="font-size:14px;color:#9e9e9e">circle</i>
-                <span style="font-family:monospace;font-size:12px;color:#424242">{{ t.event_type }}</span>
-                <span class="th-badge" style="font-size:11px;padding:2px 6px">{{ opLabel(t.op) }}</span>
-                <span v-if="t.checkpoint" style="font-size:12px;color:#757575">{{ t.checkpoint }}</span>
-                <button class="icon-btn" @click="detachRule(t.event_type, ind.key)" title="Отвязать" type="button" style="width:26px;height:26px">
-                  <i class="q-icon notranslate material-icons" style="font-size:16px">link_off</i>
-                </button>
-              </div>
-              <div v-if="!(triggersByIndicator[ind.key] || []).length"
-                   style="font-size:12px;color:#9e9e9e">
-                Нет привязанных запросов - значение меняется вручную (±) или через API.
-              </div>
-
-              
-              <div class="add-form" v-if="bindForm && bindForm.indicator_locked && bindForm.indicator_key===ind.key">
-                <div class="form-row">
-                  <span class="form-label">Тип запроса</span>
-                  <input class="form-input" v-model="bindForm.event_type" list="evt-types" placeholder="event_type" style="flex:1;min-width:0">
-                </div>
-                <div class="form-row">
-                  <span class="form-label">Операция</span>
-                  <select class="form-input" v-model="bindForm.op" style="width:9em">
-                    <option value="inc">+value</option><option value="dec">−value</option><option value="set">=value</option>
-                  </select>
-                  <span class="form-label" style="width:auto;margin-left:8px">Локация</span>
-                  <input class="form-input" v-model="bindForm.checkpoint" placeholder="любая" style="flex:1;min-width:0">
-                </div>
-                <div class="row" style="gap:8px">
-                  <button class="q-btn q-btn-item non-selectable no-outline q-btn--standard q-btn--rectangle bg-primary text-white q-btn--actionable q-focusable q-hoverable q-btn--no-uppercase"
-                          :disabled="savingEvent || !bindForm.event_type" @click="submitBind" type="button">
-                    <span class="q-focus-helper" tabindex="-1"></span>
-                    <span class="q-btn__content text-center col items-center q-anchor--skip justify-center row" style="gap:6px">
-                      <i class="q-icon notranslate material-icons" :class="{ spin: savingEvent }" style="font-size:16px">{{ savingEvent ? 'sync' : 'add_link' }}</i>
-                      Привязать
-                    </span>
-                  </button>
-                  <button class="link-btn" @click="bindForm=null" type="button">Отмена</button>
-                </div>
-              </div>
-              <button v-else
-                      class="link-btn" @click="openTrigger(ind)" type="button">+ Привязать запрос</button>
-            </div>
-          </div>
-
-          
-          <div class="modal__section-title">Необработанные запросы</div>
-          <div v-if="!unmappedRequests.length" style="font-size:13px;color:#9e9e9e;padding:2px 0">
-            Необработанных запросов нет.
-          </div>
-          <div class="evt-list" v-else>
-            <div class="evt-row" v-for="ev in unmappedRequests" :key="ev.event_type">
-              <div class="evt-head">
-                <span class="evt-type">{{ ev.event_type }}</span>
-                <span class="th-badge badge-unhandled">не привязан</span>
-                <span class="evt-meta">
-                  <template v-if="ev.object_type">{{ ev.object_type }}</template>
-                  <template v-if="ev.checkpoint"> · {{ ev.checkpoint }}</template>
-                  <template v-if="ev.count"> · принято {{ ev.count }}</template>
-                </span>
-                <button class="icon-btn" style="margin-left:auto;width:26px;height:26px"
-                        @click="dismissEvent(ev.event_type)" title="Убрать из реестра" type="button">
-                  <i class="q-icon notranslate material-icons" style="font-size:16px">delete_outline</i>
-                </button>
-              </div>
-
-              
-              <div class="add-form" v-if="bindForm && bindForm.event_locked && bindForm.event_type===ev.event_type">
-                <div class="form-row">
-                  <span class="form-label">Показатель</span>
-                  <select class="form-input" v-model="bindForm.indicator_key" style="flex:1;min-width:0">
-                    <option v-for="ind in catalog.indicators" :key="ind.key" :value="ind.key">{{ ind.display_name }}</option>
-                  </select>
-                </div>
-                <div class="form-row">
-                  <span class="form-label">Операция</span>
-                  <select class="form-input" v-model="bindForm.op" style="width:9em">
-                    <option value="inc">+value</option><option value="dec">−value</option><option value="set">=value</option>
-                  </select>
-                </div>
-                <div class="row" style="gap:8px">
-                  <button class="q-btn q-btn-item non-selectable no-outline q-btn--standard q-btn--rectangle bg-primary text-white q-btn--actionable q-focusable q-hoverable q-btn--no-uppercase"
-                          :disabled="savingEvent || !bindForm.indicator_key" @click="submitBind" type="button">
-                    <span class="q-focus-helper" tabindex="-1"></span>
-                    <span class="q-btn__content text-center col items-center q-anchor--skip justify-center row" style="gap:6px">
-                      <i class="q-icon notranslate material-icons" :class="{ spin: savingEvent }" style="font-size:16px">{{ savingEvent ? 'sync' : 'add_link' }}</i>
-                      Привязать
-                    </span>
-                  </button>
-                  <button class="link-btn" @click="bindForm=null" type="button">Отмена</button>
-                </div>
-              </div>
-              <div v-else class="row" style="gap:14px">
-                <button class="link-btn" :disabled="!catalog.indicators.length" @click="openBind(ev)" type="button">Привязать к показателю</button>
-                <button class="link-btn" @click="openCreate(ev)" type="button">Создать показатель</button>
-              </div>
-            </div>
-          </div>
-
-        </template>
-      </div>
-    </div>
-  </div>
-
-  <datalist id="evt-types">
-    <option v-for="t in eventTypeList" :key="t" :value="t"></option>
-  </datalist>
-
-  
-  <div class="modal-backdrop" style="z-index:2100" v-if="confirmState" @click.self="confirmNo">
-    <div class="modal" style="width:440px">
-      <div class="modal__head">
-        <span class="modal__title row items-center" style="gap:8px">
-          <i class="q-icon notranslate material-icons" :style="{ color: confirmState.danger ? '#c10015' : 'var(--q-primary)' }">
+      <div class="modal-head">
+        <span class="modal-title row-inline">
+          <i class="material-icons" :class="confirmState.danger ? 'text-err' : 'text-accent'">
             {{ confirmState.danger ? 'warning' : 'help_outline' }}
           </i>
           {{ confirmState.title }}
         </span>
-        <button class="icon-btn" @click="confirmNo" title="Отмена" type="button">
-          <i class="q-icon notranslate material-icons">close</i>
+        <button class="icon-btn icon-btn-sm" @click="confirmNo" title="Отмена" type="button">
+          <i class="material-icons">close</i>
         </button>
       </div>
-      <div class="modal__body">
-        <div style="font-size:14px;color:#424242;line-height:1.5">{{ confirmState.message }}</div>
-      </div>
-      <div class="modal__foot">
-        <button class="q-btn q-btn-item non-selectable no-outline q-btn--standard q-btn--rectangle q-btn--actionable q-focusable q-hoverable q-btn--no-uppercase"
-                style="border:1px solid #bdbdbd;color:#616161;background:transparent"
-                @click="confirmNo" type="button">
-          <span class="q-focus-helper" tabindex="-1"></span>
-          <span class="q-btn__content text-center col items-center q-anchor--skip justify-center row">Отмена</span>
-        </button>
-        <button class="q-btn q-btn-item non-selectable no-outline q-btn--standard q-btn--rectangle text-white q-btn--actionable q-focusable q-hoverable q-btn--no-uppercase"
-                :style="{ background: confirmState.danger ? '#c10015' : 'var(--q-primary)' }"
-                @click="confirmYes" type="button">
-          <span class="q-focus-helper" tabindex="-1"></span>
-          <span class="q-btn__content text-center col items-center q-anchor--skip justify-center row" style="gap:6px">
-            <i class="q-icon notranslate material-icons" style="font-size:16px">{{ confirmState.danger ? 'delete' : 'check' }}</i>
-            {{ confirmState.confirmLabel }}
-          </span>
+      <div class="modal-body">{{ confirmState.message }}</div>
+      <div class="modal-foot">
+        <button class="btn btn-ghost btn-sm" @click="confirmNo" type="button">Отмена</button>
+        <button class="btn btn-sm" :class="confirmState.danger ? 'btn-danger' : 'btn-primary'" @click="confirmYes" type="button">
+          <i class="material-icons">{{ confirmState.danger ? 'delete' : 'check' }}</i>
+          {{ confirmState.confirmLabel }}
         </button>
       </div>
     </div>
   </div>
 
-  
+  <!-- ── Уведомления ── -->
   <div class="toast-area">
     <div class="toast" :class="t.cls" v-for="t in toasts" :key="t.id">
-      <i class="q-icon notranslate material-icons" style="font-size:18px">{{ t.icon }}</i>
-      {{ t.msg }}
+      <i class="material-icons">{{ t.icon }}</i>
+      <span>{{ t.msg }}</span>
     </div>
   </div>
-
 </div>
 
-<datalist id="fonts">
-  <option value="DigifaceWide"></option>
-  <option value="Arial"></option>
-  <option value="Verdana"></option>
-  <option value="Tahoma"></option>
-  <option value="Segoe UI"></option>
-  <option value="Times New Roman"></option>
-  <option value="Georgia"></option>
-  <option value="SimHei"></option>
-</datalist>
-<datalist id="colors">
-  <option value="0xffffffff">Белый</option>
-  <option value="0xffff8c00">Янтарный (LED)</option>
-  <option value="0xffff0000">Красный</option>
-  <option value="0xff00ff00">Зелёный</option>
-  <option value="0xff0000ff">Синий</option>
-  <option value="0xffffff00">Жёлтый</option>
-  <option value="0xff00ffff">Голубой</option>
-</datalist>
-
-<script src="https://cdn.jsdelivr.net/npm/vue@3.4.0/dist/vue.global.prod.js"></script>
+<script src="/ui/vendor/vue.global.prod.js"></script>
+<script src="/ui/vendor/codemirror/lib/codemirror.js"></script>
+<script src="/ui/vendor/codemirror/mode/javascript/javascript.js"></script>
 <script src="/ui/app.js"></script>
 </body>
 </html>

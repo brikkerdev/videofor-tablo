@@ -1,7 +1,7 @@
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class EventIn(BaseModel):
@@ -11,23 +11,6 @@ class EventIn(BaseModel):
     object_type: str | None = None
     checkpoint: str | None = None
     value: int
-
-
-class TopPanel(BaseModel):
-    enabled: bool = True
-    show_clock: bool = True
-    show_online: bool = True
-    text: str = ""
-    datetime_format: str = "%d.%m %H:%M"
-    online_text: str = "ON"
-    offline_text: str = "OFF"
-    align: str = "left"
-    color: str = "0xff00ffff"
-    fontname: str = "Arial"
-    fontsize: int = 14
-    height: int = 16
-    stunt: int = 0
-    brightness: int = Field(default=255, ge=0, le=255)
 
 
 class Threshold(BaseModel):
@@ -46,16 +29,37 @@ class LineConfig(BaseModel):
     threshold: Threshold | None = None
 
 
+class TextElement(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    type: Literal["text"]
+    value: str = Field(max_length=256)
+
+
+class ValueElement(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    type: Literal["value"]
+    field: str = Field(min_length=1)
+
+
+class DateElement(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    type: Literal["date"]
+    format: str = Field(default="%d.%m.%Y", max_length=32, pattern=r"^(?:%[dmyY]|[ .,/–-])+$")
+
+
+RowElement = Annotated[TextElement | ValueElement | DateElement, Field(discriminator="type")]
+DisplayRow = Annotated[list[RowElement], Field(max_length=12)]
+
+
 class BoardConfig(BaseModel):
-    top_panel: TopPanel = Field(default_factory=TopPanel)
+    rows: list[DisplayRow] | None = Field(default=None, min_length=1, max_length=6)
     lines: list[LineConfig] = Field(default_factory=list)
     columns: int = 1
-    align: str = "left"
-    padding: int = Field(default=3, ge=0, le=40)
-    fontname: str = "Arial"
+    align: str = "justify"
+    padding: int = Field(default=0, ge=0, le=40)
+    fontname: str = "Tahoma"
     fontsize: int = 16
-    stunt: int = 0
-    online_window_seconds: int = 120
+    stunt: int = 2
     screen_brightness: int = Field(default=255, ge=0, le=255)
 
     def line(self, key: str) -> LineConfig:

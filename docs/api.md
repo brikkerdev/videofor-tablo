@@ -134,21 +134,34 @@
 
 | Поле | Тип | По умолч. | Описание |
 | --- | --- | --- | --- |
-| `top_panel` | TopPanel | — | Верхняя плашка (часы, онлайн, текст) |
+| `rows` | RowElement[][] или null | `null` | От 1 до 6 строк с элементами в порядке отображения. Старые конфигурации переводятся в строки |
 | `lines` | LineConfig[] | `[]` | Настройки строк показателей; порядок задаёт порядок вывода |
 | `columns` | int | `1` | Колонок на экране (рендер ограничивает 1–2) |
 | `padding` | int | `3` | Отступ текста от краёв, px (`0..40`) |
 | `fontname` | string | `Arial` | Шрифт строк (из списка шрифтов шлюза) |
 | `fontsize` | int | `16` | Базовый кегль; авто-уменьшается, чтобы текст влез |
 | `stunt` | int | `0` | Эффект/анимация (`0` — статично) |
-| `online_window_seconds` | int | `120` | Окно «онлайна»: если последнее событие новее — онлайн |
 | `screen_brightness` | int | `255` | Базовая яркость экрана `0..255` |
 
-**TopPanel:** `enabled`, `show_clock`, `show_online`, `text`, `datetime_format` (`%d.%m %H:%M`), `online_text` (`ON`), `offline_text` (`OFF`), `align` (`left`/`center`/`right`), `color` (`0xAARRGGBB`), `fontname`, `fontsize`, `height` (px), `stunt`, `brightness`.
 
 **LineConfig:** `key` (ключ показателя), `enabled`, `color`, `brightness`, `threshold`.
 
 **Threshold:** `value`, `op` (`>=`/`>`/`<=`/`<`/`==`), `color`, `target` (`line` — красить всю строку, иначе только значение), `duration_seconds`. При `duration_seconds: 0` подсветка держится, пока значение удовлетворяет условию. При `duration_seconds > N` подсветка включается на N секунд при каждом срабатывании или изменении значения, затем гаснет автоматически.
+
+Каждая строка передаётся на табло одной текстовой областью. Пробелы и разделители задаются в текстовых элементах. Настройки шрифта, выравнивания, анимации и яркости общие для двух строк. Для даты используются календарный день сервиса и форматы с `%d`, `%m`, `%Y` или `%y`.
+
+```json
+{
+  "rows": [
+    [{"type": "text", "value": "Трек · "}, {"type": "date", "format": "%d.%m.%Y"}],
+    [{"type": "text", "value": "Ученики: "}, {"type": "value", "field": "students_on_track"}]
+  ]
+}
+```
+
+### POST /api/display/preview
+
+Принимает черновик конфигурации. Проверяет поля и идентификаторы показателей, возвращает нормализованную конфигурацию в `board` и области предпросмотра в `areas`. Изменения применяются отдельным запросом PUT.
 
 ### GET /api/display/preview
 
@@ -303,13 +316,13 @@
 | `display_name` | string | да | Подпись на табло |
 | `kind` | `daily`\|`gauge` | нет | По умолчанию `daily` |
 | `sort_order` | int | нет | По умолчанию `max(sort_order) + 10` |
-| `rule` | RuleIn | нет | Если задано — сразу привязывает событие: `{event_type, checkpoint?, op}` |
+| `rule` | RuleIn | нет | Если задано — сразу привязывает событие: `{event_type, op}` |
 
 ```json
 {
   "display_name": "Транспорт за день",
   "kind": "daily",
-  "rule": { "event_type": "transport", "checkpoint": "TK1", "op": "inc" }
+  "rule": { "event_type": "transport", "op": "inc" }
 }
 ```
 
@@ -337,9 +350,9 @@
 
 Привязать тип события к существующему показателю.
 
-**Тело:** `{ "event_type": "transport", "checkpoint": "TK1", "indicator_key": "transport_day", "op": "inc" }`
+**Тело:** `{ "event_type": "transport", "indicator_key": "transport_day", "op": "inc" }`
 
-`checkpoint` опционален (`null` — любая точка). Повторная привязка той же пары `(event_type, indicator_key)` обновляет `checkpoint`/`op` и включает правило.
+Правило сопоставляется по типу события. Повторная привязка той же пары `(event_type, indicator_key)` обновляет операцию и включает правило.
 
 **Ответ:** `{ "status": "ok" }`. Нет показателя → `404`.
 

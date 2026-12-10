@@ -56,14 +56,25 @@ create table if not exists observed_events (
     last_seen   timestamptz not null default now()
 );
 
+create table if not exists unmatched_events (
+    event_type text not null,
+    checkpoint text not null default '',
+    last_value integer not null,
+    count bigint not null default 1,
+    last_seen timestamptz not null default now(),
+    primary key (event_type, checkpoint)
+);
+
 insert into indicators (key, display_name, kind, sort_order) values
     ('violations_day',       'Нарушения за день',     'daily', 10),
+    ('transport_day',        'Транспорт за день',      'daily', 15),
     ('students_on_track',    'Ученики на треке',      'gauge', 20),
     ('instructors_on_track', 'Инструкторы на треке',  'gauge', 30)
 on conflict (key) do nothing;
 
 insert into event_rules (event_type, checkpoint, indicator_key, op) values
     ('violation',      null, 'violations_day',       'inc'),
+    ('transport',      null, 'transport_day',         'inc'),
     ('student_in',     null, 'students_on_track',    'inc'),
     ('student_out',    null, 'students_on_track',    'dec'),
     ('instructor_in',  null, 'instructors_on_track', 'inc'),

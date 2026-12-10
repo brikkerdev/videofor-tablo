@@ -54,18 +54,16 @@ class Pusher:
         self._trigger_details = details
         self._dirty.set()
 
-    def _clock_running(self) -> bool:
-        return self.board.top_panel.enabled and self.board.top_panel.show_clock
-
     async def run(self) -> None:
+        display_day = self.state.day
         while True:
             try:
                 await asyncio.wait_for(self._dirty.wait(), timeout=TICK_SECONDS)
             except asyncio.TimeoutError:
-                self.state.rollover_if_needed()
-                if not self._clock_running():
+                if self.state.today() == display_day:
                     continue
-                self._trigger = "clock"
+                self._trigger = "rollover"
+                self._trigger_details = ""
             loop = asyncio.get_running_loop()
             wait = MIN_PUSH_INTERVAL - (loop.time() - self._last_push_t)
             if wait > 0:
@@ -75,7 +73,6 @@ class Pusher:
                 continue
             self.state.rollover_if_needed()
             now = self.state.now()
-            online = self.state.is_online(self.board.online_window_seconds)
 
             for ln in self.board.lines:
                 if ln.threshold is None:
@@ -105,20 +102,21 @@ class Pusher:
                     if since and (now - since).total_seconds() >= duration:
                         self._threshold_since.pop(ln.key, None)
 
+            device = self.tablo.device or {}
             areas = render_areas(
                 self.state.indicators,
                 self.state.values,
                 self.board,
-                now,
-                online,
-                self.width,
-                self.height,
+                device.get("width", self.width),
+                device.get("height", self.height),
                 threshold_since=self._threshold_since,
+                day=now.date(),
             )
             try:
                 await self.tablo.push_areas(areas)
                 await self.db.set_pushed_at()
                 self._last_push_t = asyncio.get_running_loop().time()
+                display_day = now.date()
                 self.last_ok = True
                 self.last_error = ""
                 self.last_push_at = now

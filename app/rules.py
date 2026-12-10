@@ -9,12 +9,11 @@ class Rule:
     op: str
 
 
-def match_rules(rules: list[Rule], event_type: str, checkpoint: str | None) -> list[Rule]:
+def match_rules(rules: list[Rule], event_type: str) -> list[Rule]:
     return [
         r
         for r in rules
         if r.event_type == event_type
-        and (r.checkpoint is None or r.checkpoint == checkpoint)
     ]
 
 

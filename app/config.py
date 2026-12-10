@@ -11,6 +11,7 @@ class Settings(BaseSettings):
     api_key: str = ""
     cors_origins: str = ""
 
+    tablo_simulated: bool = False
     tablo_url: str = ""
     tablo_token: str = ""
 

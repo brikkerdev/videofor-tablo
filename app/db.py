@@ -137,6 +137,28 @@ class Database:
             event.event_type, event.object_type, event.checkpoint, event.value,
         )
 
+    async def record_unmatched_event(self, event: EventIn) -> None:
+        await self.pool.execute(
+            "insert into unmatched_events (event_type, checkpoint, last_value) values ($1, $2, $3) "
+            "on conflict (event_type, checkpoint) do update set "
+            "last_value = excluded.last_value, count = unmatched_events.count + 1, last_seen = now()",
+            event.event_type, event.checkpoint or "", event.value,
+        )
+
+    async def list_unmatched_events(self) -> list[dict]:
+        rows = await self.pool.fetch(
+            "select event_type, sum(count)::bigint as count, max(last_seen) as last_seen, "
+            "(array_agg(last_value order by last_seen desc))[1] as last_value "
+            "from unmatched_events group by event_type order by max(last_seen) desc"
+        )
+        return [dict(row) for row in rows]
+
+    async def delete_unmatched_event(self, event_type: str, checkpoint: str | None) -> None:
+        await self.pool.execute(
+            "delete from unmatched_events where event_type = $1",
+            event_type,
+        )
+
     async def list_observed_events(self) -> list[dict]:
         rows = await self.pool.fetch(
             "select event_type, object_type, checkpoint, last_value, count, "

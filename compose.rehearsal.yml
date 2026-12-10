@@ -1,0 +1,13 @@
+services:
+  app:
+    image: tablo-office-app
+    environment:
+      TABLO_SIMULATED: "true"
+      TABLO_URL: http://gateway:8080
+      TABLO_MATRIX_IP: ""
+    depends_on:
+      gateway:
+        condition: service_started
+  gateway:
+    image: tablo-office-app
+    command: uvicorn simulator.gateway:app --host 0.0.0.0 --port 8080

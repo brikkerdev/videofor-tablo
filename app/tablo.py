@@ -27,7 +27,7 @@ def _clear_area(area_id: str) -> dict:
         "fontname": "Arial",
         "fontsize": "12",
         "fontcolor": "0xffffffff",
-        "stunt": "0",
+        "stunt": "2",
     }
 
 
@@ -39,6 +39,7 @@ class TabloClient:
         matrix_ip: str = "",
         matrix_pass: str = "",
         timeout: float = 5.0,
+        previous_area_count: int = 0,
     ):
         self.base_url = base_url.rstrip("/")
         self.token = token
@@ -51,7 +52,7 @@ class TabloClient:
         )
         self._req_lock = asyncio.Lock()
         self._lifecycle_lock = asyncio.Lock()
-        self._last_max: int | None = None
+        self._last_max: int | None = previous_area_count - 1 if previous_area_count else None
         self._warned_no_url = False
         self._sse_task: asyncio.Task | None = None
         self._stop = False
@@ -178,10 +179,30 @@ class TabloClient:
         if not self.connected:
             raise RuntimeError("табло не подключено, push отложен")
 
-        payload = [_device_area(a) for a in areas]
-        count = len(areas)
-        if self._last_max is not None:
-            payload.extend(_clear_area(str(i)) for i in range(count, self._last_max + 1))
+        if not areas:
+            dev = self.device or {}
+            w = str(dev.get("width") or 256)
+            h = str(dev.get("height") or 96)
+            payload = [{
+                "id": "0",
+                "msg": " ",
+                "x": "0",
+                "y": "0",
+                "w": w,
+                "h": h,
+                "fontname": "Arial",
+                "fontsize": "12",
+                "fontcolor": "0xffffffff",
+                "stunt": "2",
+            }]
+            if self._last_max is not None:
+                payload.extend(_clear_area(str(i)) for i in range(1, self._last_max + 1))
+            count = 1
+        else:
+            payload = [_device_area(a) for a in areas]
+            count = len(areas)
+            if self._last_max is not None:
+                payload.extend(_clear_area(str(i)) for i in range(count, self._last_max + 1))
 
         if not payload:
             return

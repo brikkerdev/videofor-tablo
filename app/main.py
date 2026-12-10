@@ -1,6 +1,10 @@
 import asyncio
+import hmac
+import json
 import logging
 import re
+from urllib.parse import urlparse
+from uuid import uuid4
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -20,6 +24,7 @@ from .models import (
     IndicatorPatch,
     LineConfig,
     RuleIn,
+    ValueElement,
 )
 from .pusher import Pusher
 from .render import BOARD_H, BOARD_W, render_areas
@@ -48,6 +53,24 @@ def _spawn(coro) -> asyncio.Task:
     return task
 
 
+def migrate_rows(board: BoardConfig, indicators) -> BoardConfig:
+    if board.rows is not None:
+        return board
+    by_key = {item.key: item for item in indicators}
+    ordered = [line.key for line in board.lines if line.key in by_key]
+    ordered += [item.key for item in indicators if item.key not in ordered]
+    visible = [by_key[key] for key in ordered if board.line(key).enabled]
+    row_count = max(3, (len(visible) + 1) // 2)
+    rows = [[] for _ in range(row_count)]
+    for index, item in enumerate(visible):
+        row = rows[index // 2]
+        row.extend([
+            {"type": "text", "value": ("   " if row else "") + item.display_name + ": "},
+            {"type": "value", "field": item.key},
+        ])
+    return BoardConfig.model_validate({**board.model_dump(), "rows": rows})
+
+
 def build_board(raw: str | None, indicators) -> BoardConfig:
     if raw:
         try:
@@ -61,7 +84,7 @@ def build_board(raw: str | None, indicators) -> BoardConfig:
     for ind in indicators:
         if ind.key not in known:
             board.lines.append(LineConfig(key=ind.key))
-    return board
+    return migrate_rows(board, indicators)
 
 
 def slugify(value: str) -> str:
@@ -81,6 +104,9 @@ async def reload_dictionaries(app: FastAPI, prune: bool = False) -> None:
         if prune:
             keys = await db.load_all_indicator_keys()
             board.lines = [ln for ln in board.lines if ln.key in keys]
+            if board.rows is not None:
+                for row in board.rows:
+                    row[:] = [part for part in row if not isinstance(part, ValueElement) or part.field in keys]
         app.state.board = board
         app.state.pusher.board = board
         await db.set_config(CONFIG_KEY, board.model_dump_json())
@@ -99,7 +125,22 @@ async def lifespan(app: FastAPI):
     today_values, prev_values = await db.load_state(today)
     state.load(await db.load_indicators(), today_values, prev_values, today)
 
-    board = build_board(await db.get_config(CONFIG_KEY), state.indicators)
+    raw_board = await db.get_config(CONFIG_KEY)
+    board = build_board(raw_board, state.indicators)
+    try:
+        legacy_board = json.loads(raw_board) if raw_board else {}
+    except ValueError:
+        legacy_board = None
+    legacy_rows = isinstance(legacy_board, dict) and legacy_board.get("rows") is None and raw_board is not None
+    legacy_panel = legacy_board.get("top_panel") if isinstance(legacy_board, dict) else None
+    # Older releases also showed the panel with the default configuration.
+    had_panel = raw_board is None or (
+        isinstance(legacy_panel, dict) and legacy_panel.get("enabled", True)
+    )
+    previous_area_count = 0
+    if had_panel or legacy_rows:
+        old_count = 2 * len([ind for ind in state.indicators if board.line(ind.key).enabled])
+        previous_area_count = old_count + (1 if had_panel else 0)
 
     tablo_url        = await db.get_config("tablo_url")        or settings.tablo_url
     tablo_token      = await db.get_config("tablo_token")      or settings.tablo_token
@@ -111,6 +152,7 @@ async def lifespan(app: FastAPI):
         tablo_token,
         tablo_matrix_ip,
         tablo_matrix_pass,
+        previous_area_count=previous_area_count,
     )
     tablo.start()
     width, height = BOARD_W, BOARD_H
@@ -123,7 +165,7 @@ async def lifespan(app: FastAPI):
         height = tablo.device.get("height", height)
 
     pusher = Pusher(tablo, db, state, board, settings.push_retry_seconds, width, height)
-    if await db.is_dirty():
+    if had_panel or legacy_rows or await db.is_dirty():
         pusher.mark_dirty("startup")
     pusher_task = asyncio.create_task(pusher.run())
 
@@ -160,14 +202,18 @@ async def admin_guard(request: Request, call_next):
         settings.api_key
         and request.method != "OPTIONS"
         and path.startswith("/api/")
-        and path != "/api/events"
-        and request.headers.get("x-api-key") != settings.api_key
+        and not hmac.compare_digest(request.headers.get("x-api-key") or "", settings.api_key)
     ):
-        return JSONResponse(
+        resp = JSONResponse(
             status_code=401,
             content={"status": "error", "message": "Unauthorized"},
         )
-    return await call_next(request)
+    else:
+        resp = await call_next(request)
+    resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+    resp.headers.setdefault("X-Frame-Options", "DENY")
+    resp.headers.setdefault("Referrer-Policy", "no-referrer")
+    return resp
 
 
 @app.exception_handler(RequestValidationError)
@@ -192,13 +238,14 @@ async def receive_event(
     request: Request,
     x_api_key: str | None = Header(default=None),
 ):
-    if settings.api_key and x_api_key != settings.api_key:
+    if settings.api_key and not hmac.compare_digest(x_api_key or "", settings.api_key):
         raise HTTPException(status_code=401, detail="Unauthorized")
 
     cache: StateCache = request.app.state.cache
     await request.app.state.db.record_observed_event(event)
-    matched = match_rules(request.app.state.rules, event.event_type, event.checkpoint)
+    matched = match_rules(request.app.state.rules, event.event_type)
     if not matched:
+        await request.app.state.db.record_unmatched_event(event)
         raise HTTPException(status_code=400, detail="Invalid event type")
 
     if event.event_time.tzinfo is None:
@@ -216,7 +263,6 @@ async def receive_event(
         await request.app.state.db.record_event(event, changes, cache.day)
         cache.values.update(changes)
         cache.updated_at = cache.now()
-        cache.last_event_at = cache.now()
 
     ind_by_key = {ind.key: ind.display_name for ind in cache.indicators}
     parts = []
@@ -258,14 +304,72 @@ async def get_display_config(request: Request):
     }
 
 
+def validate_row_fields(board: BoardConfig, keys: set[str]) -> None:
+    for row_number, row in enumerate(board.rows or (), 1):
+        for element in row:
+            if isinstance(element, ValueElement) and element.field not in keys:
+                raise HTTPException(400, f"Строка {row_number}. Неизвестный показатель {element.field}")
+
+
 @app.put("/api/display/config")
 async def put_display_config(body: BoardConfig, request: Request):
     async with request.app.state.lock:
+        body = migrate_rows(body, request.app.state.cache.indicators)
+        validate_row_fields(body, await request.app.state.db.load_all_indicator_keys())
+        await request.app.state.db.set_config(CONFIG_KEY, body.model_dump_json())
         request.app.state.board = body
         request.app.state.pusher.board = body
-        await request.app.state.db.set_config(CONFIG_KEY, body.model_dump_json())
     request.app.state.pusher.mark_dirty("config")
     return {"board": body.model_dump()}
+
+
+@app.post("/api/display/preview")
+async def preview_draft(raw: dict, request: Request):
+    """Validate a candidate configuration and render it without saving."""
+    from pydantic import ValidationError
+
+    raw = {key: value for key, value in raw.items() if key not in {"top_panel", "online_window_seconds"}}
+    if not raw or not any(key in BoardConfig.model_fields for key in raw):
+        raise HTTPException(400, "Ожидалась конфигурация табло")
+    try:
+        board = BoardConfig.model_validate(raw)
+    except ValidationError as exc:
+        issue = exc.errors()[0]
+        field = ".".join(str(part) for part in issue["loc"])
+        raise HTTPException(400, f"{field}: {issue['msg']}") from exc
+
+    def check_fields(data, model, path=""):
+        for key, value in data.items():
+            if key not in type(model).model_fields:
+                raise HTTPException(400, f"Неизвестное поле: {path}{key}")
+            nested = getattr(model, key)
+            if isinstance(value, dict) and isinstance(nested, BaseModel):
+                check_fields(value, nested, f"{path}{key}.")
+            if isinstance(value, list) and isinstance(nested, list):
+                for i, (item, parsed) in enumerate(zip(value, nested)):
+                    if isinstance(item, dict) and isinstance(parsed, BaseModel):
+                        check_fields(item, parsed, f"{path}{key}[{i}].")
+
+    check_fields(raw, board)
+    cache = request.app.state.cache
+    board = migrate_rows(board, cache.indicators)
+    known = await request.app.state.db.load_all_indicator_keys()
+    validate_row_fields(board, known)
+    seen = set()
+    for line in board.lines:
+        if line.key not in known or line.key in seen:
+            raise HTTPException(400, f"Неизвестный или повторяющийся показатель: {line.key}")
+        seen.add(line.key)
+    for ind in cache.indicators:
+        if ind.key not in seen:
+            board.lines.append(LineConfig(key=ind.key))
+    device = request.app.state.tablo.device or {}
+    width, height = device.get("width", BOARD_W), device.get("height", BOARD_H)
+    if board.columns not in (1, 2) or board.fontsize < 1:
+        raise HTTPException(400, "Проверьте число колонок и размер шрифта")
+    cache.rollover_if_needed()
+    areas = render_areas(cache.indicators, cache.values, board, width, height, day=cache.day)
+    return {"areas": areas, "board": board.model_dump()}
 
 
 @app.get("/api/display/preview")
@@ -277,8 +381,7 @@ async def get_display_preview(request: Request):
     width = device.get("width", BOARD_W)
     height = device.get("height", BOARD_H)
     cache.rollover_if_needed()
-    online = cache.is_online(board.online_window_seconds)
-    areas = render_areas(cache.indicators, cache.values, board, cache.now(), online, width, height)
+    areas = render_areas(cache.indicators, cache.values, board, width, height, day=cache.day)
     return {"areas": areas}
 
 
@@ -317,7 +420,9 @@ async def get_tablo_status(request: Request):
         }
     return {
         "reachable": reachable,
+        "simulated": settings.tablo_simulated,
         "connected": tablo.connected,
+        "paused": pusher.paused,
         "url": tablo.base_url,
         "device": {
             "width": device.get("width", BOARD_W),
@@ -352,12 +457,16 @@ class TabloConnectionIn(BaseModel):
 async def get_tablo_connection(request: Request):
     db: Database = request.app.state.db
     tablo: TabloClient = request.app.state.tablo
+    cur_token = await db.get_config("tablo_token") or settings.tablo_token
+    cur_pass = await db.get_config("tablo_matrix_pass") or settings.tablo_matrix_pass
     return {
-        "url":         await db.get_config("tablo_url")         or settings.tablo_url,
-        "token":       await db.get_config("tablo_token")       or settings.tablo_token,
-        "matrix_ip":   await db.get_config("tablo_matrix_ip")   or settings.tablo_matrix_ip,
-        "matrix_pass": await db.get_config("tablo_matrix_pass") or settings.tablo_matrix_pass,
-        "active_url":  tablo.base_url,
+        "url":             await db.get_config("tablo_url")         or settings.tablo_url,
+        "token":           "",
+        "has_token":       bool(cur_token),
+        "matrix_ip":       await db.get_config("tablo_matrix_ip")   or settings.tablo_matrix_ip,
+        "matrix_pass":     "",
+        "has_matrix_pass": bool(cur_pass),
+        "active_url":      tablo.base_url,
     }
 
 
@@ -365,11 +474,20 @@ async def get_tablo_connection(request: Request):
 async def put_tablo_connection(body: TabloConnectionIn, request: Request):
     db: Database = request.app.state.db
     tablo: TabloClient = request.app.state.tablo
-    await db.set_config("tablo_url",         body.url)
-    await db.set_config("tablo_token",       body.token)
-    await db.set_config("tablo_matrix_ip",   body.matrix_ip)
-    await db.set_config("tablo_matrix_pass", body.matrix_pass)
-    _spawn(tablo.reconfigure(body.url, body.token, body.matrix_ip, body.matrix_pass))
+    url = body.url.strip()
+    if url:
+        parsed = urlparse(url)
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            raise HTTPException(status_code=400, detail="URL шлюза должен начинаться с http:// или https://")
+    cur_token = await db.get_config("tablo_token") or settings.tablo_token
+    cur_pass = await db.get_config("tablo_matrix_pass") or settings.tablo_matrix_pass
+    new_token = body.token.strip() if body.token.strip() else cur_token
+    new_pass = body.matrix_pass.strip() if body.matrix_pass.strip() else cur_pass
+    await db.set_config("tablo_url",         url)
+    await db.set_config("tablo_token",       new_token)
+    await db.set_config("tablo_matrix_ip",   body.matrix_ip.strip())
+    await db.set_config("tablo_matrix_pass", new_pass)
+    _spawn(tablo.reconfigure(url, new_token, body.matrix_ip.strip(), new_pass))
     return {"status": "ok"}
 
 
@@ -462,7 +580,12 @@ async def get_event_catalog(request: Request):
             }
         )
 
+    unmatched = await db.list_unmatched_events()
     return {
+        "unmatched": [
+            {**event, "last_seen": event["last_seen"].isoformat(timespec="seconds")}
+            for event in unmatched
+        ],
         "events": events,
         "indicators": [
             {
@@ -483,6 +606,8 @@ async def create_indicator(body: IndicatorIn, request: Request):
     db: Database = request.app.state.db
     base = body.key or (body.rule.event_type if body.rule else body.display_name)
     key = slugify(base)
+    if not key and not body.key:
+        key = f"indicator_{uuid4().hex}"
     if not key:
         raise HTTPException(status_code=400, detail="Cannot derive indicator key; provide 'key'")
     if await db.indicator_exists(key):
@@ -494,7 +619,7 @@ async def create_indicator(body: IndicatorIn, request: Request):
     )
     await db.create_indicator(key, body.display_name, body.kind, sort_order)
     if body.rule:
-        await db.create_rule(body.rule.event_type, body.rule.checkpoint, key, body.rule.op)
+        await db.create_rule(body.rule.event_type, None, key, body.rule.op)
     await reload_dictionaries(request.app)
     return {"status": "ok", "key": key}
 
@@ -534,7 +659,7 @@ async def create_event_rule(body: RuleIn, request: Request):
         raise HTTPException(
             status_code=404, detail=f"Indicator '{body.indicator_key}' not found"
         )
-    await db.create_rule(body.event_type, body.checkpoint, body.indicator_key, body.op)
+    await db.create_rule(body.event_type, None, body.indicator_key, body.op)
     await reload_dictionaries(request.app)
     return {"status": "ok"}
 
@@ -543,6 +668,12 @@ async def create_event_rule(body: RuleIn, request: Request):
 async def delete_event_rule(event_type: str, indicator_key: str, request: Request):
     await request.app.state.db.delete_rule(event_type, indicator_key)
     await reload_dictionaries(request.app)
+    return {"status": "ok"}
+
+
+@app.delete("/api/unmatched-events")
+async def dismiss_unmatched_event(event_type: str, request: Request, checkpoint: str | None = None):
+    await request.app.state.db.delete_unmatched_event(event_type, checkpoint)
     return {"status": "ok"}
 
 
