@@ -1,16 +1,6 @@
-from datetime import datetime
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
-
-
-class EventIn(BaseModel):
-    event_type: str
-    event_time: datetime
-    source: str
-    object_type: str | None = None
-    checkpoint: str | None = None
-    value: int
 
 
 class Threshold(BaseModel):
@@ -69,19 +59,12 @@ class BoardConfig(BaseModel):
         return LineConfig(key=key)
 
 
-class RuleIn(BaseModel):
-    event_type: str
-    checkpoint: str | None = None
-    indicator_key: str | None = None
-    op: Literal["inc", "dec", "set"] = "inc"
-
-
 class IndicatorIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     key: str | None = None
     display_name: str
     kind: Literal["daily", "gauge"] = "daily"
     sort_order: int | None = None
-    rule: RuleIn | None = None
 
 
 class IndicatorPatch(BaseModel):

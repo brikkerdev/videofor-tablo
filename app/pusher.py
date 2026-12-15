@@ -15,6 +15,7 @@ logger = logging.getLogger("app.pusher")
 TICK_SECONDS = 30
 MIN_PUSH_INTERVAL = 2.0
 PUSH_LOG_SIZE = 50
+PAUSE_KEY = "display_paused"
 
 
 class Pusher:
@@ -27,6 +28,8 @@ class Pusher:
         retry_seconds: int,
         width: int = BOARD_W,
         height: int = BOARD_H,
+        *,
+        paused: bool = False,
     ):
         self.tablo = tablo
         self.db = db
@@ -37,7 +40,10 @@ class Pusher:
         self.height = height
         self._dirty = asyncio.Event()
         self._last_push_t = 0.0
-        self.paused: bool = False
+        # A screen update may span several HTTP requests. Finish all its
+        # batches before clearing the screen, without locking the counters.
+        self.output_lock = asyncio.Lock()
+        self.paused = paused
         self.last_ok: bool | None = None
         self.last_error: str = ""
         self.last_push_at = None
@@ -49,10 +55,27 @@ class Pusher:
         self.push_log: deque = deque(maxlen=PUSH_LOG_SIZE)
 
     def mark_dirty(self, trigger: str = "manual", details: str = "") -> None:
-        self.paused = False
+        if self.paused:
+            return
         self._trigger = trigger
         self._trigger_details = details
         self._dirty.set()
+
+    async def clear(self) -> None:
+        async with self.output_lock:
+            if self.tablo.base_url:
+                await self.tablo.push_areas([])
+            await self.db.set_config(PAUSE_KEY, "1")
+            self.paused = True
+            self._dirty.clear()
+
+    async def resume(self) -> None:
+        async with self.output_lock:
+            if self.paused:
+                await self.db.set_config(PAUSE_KEY, "0")
+                self.paused = False
+                self._last_push_t = 0.0
+            self.mark_dirty("push")
 
     async def run(self) -> None:
         display_day = self.state.day
@@ -102,6 +125,9 @@ class Pusher:
                     if since and (now - since).total_seconds() >= duration:
                         self._threshold_since.pop(ln.key, None)
 
+            if not self.tablo.base_url:
+                display_day = now.date()
+                continue
             device = self.tablo.device or {}
             areas = render_areas(
                 self.state.indicators,
@@ -113,7 +139,10 @@ class Pusher:
                 day=now.date(),
             )
             try:
-                await self.tablo.push_areas(areas)
+                async with self.output_lock:
+                    if self.paused or not self.tablo.base_url:
+                        continue
+                    await self.tablo.push_areas(areas)
                 await self.db.set_pushed_at()
                 self._last_push_t = asyncio.get_running_loop().time()
                 display_day = now.date()

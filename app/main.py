@@ -8,29 +8,28 @@ from uuid import uuid4
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, Header, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictInt
 
+from . import journal, transfer, videofor
 from .config import settings
 from .db import Database
 from .models import (
     BoardConfig,
-    EventIn,
     IndicatorIn,
     IndicatorPatch,
     LineConfig,
-    RuleIn,
     ValueElement,
 )
-from .pusher import Pusher
+from .pusher import PAUSE_KEY, Pusher
 from .render import BOARD_H, BOARD_W, render_areas
-from .rules import apply_op, match_rules
 from .state import StateCache
 from .tablo import TabloClient
+from .videofor_settings import load_profile, profile
 
 logger = logging.getLogger("app")
 
@@ -91,25 +90,28 @@ def slugify(value: str) -> str:
     return re.sub(r"[^a-z0-9]+", "_", (value or "").lower()).strip("_")
 
 
-async def reload_dictionaries(app: FastAPI, prune: bool = False) -> None:
+async def _reload_locked(app: FastAPI, prune: bool = False) -> None:
     db: Database = app.state.db
     cache: StateCache = app.state.cache
+    cache.rollover_if_needed()
+    today = cache.today()
+    today_values, prev_values = await db.load_state(today)
+    cache.load(await db.load_indicators(), today_values, prev_values, today)
+    board = build_board(await db.get_config(CONFIG_KEY), cache.indicators)
+    if prune:
+        keys = await db.load_all_indicator_keys()
+        board.lines = [ln for ln in board.lines if ln.key in keys]
+        if board.rows is not None:
+            for row in board.rows:
+                row[:] = [part for part in row if not isinstance(part, ValueElement) or part.field in keys]
+    app.state.board = board
+    app.state.pusher.board = board
+    await db.set_config(CONFIG_KEY, board.model_dump_json())
+
+
+async def reload_dictionaries(app: FastAPI, prune: bool = False) -> None:
     async with app.state.lock:
-        cache.rollover_if_needed()
-        today = cache.today()
-        today_values, prev_values = await db.load_state(today)
-        cache.load(await db.load_indicators(), today_values, prev_values, today)
-        app.state.rules = await db.load_rules()
-        board = build_board(await db.get_config(CONFIG_KEY), cache.indicators)
-        if prune:
-            keys = await db.load_all_indicator_keys()
-            board.lines = [ln for ln in board.lines if ln.key in keys]
-            if board.rows is not None:
-                for row in board.rows:
-                    row[:] = [part for part in row if not isinstance(part, ValueElement) or part.field in keys]
-        app.state.board = board
-        app.state.pusher.board = board
-        await db.set_config(CONFIG_KEY, board.model_dump_json())
+        await _reload_locked(app, prune)
     app.state.pusher.mark_dirty("reload")
 
 
@@ -119,6 +121,7 @@ async def lifespan(app: FastAPI):
     db = Database(settings.database_url)
     await db.connect()
     await db.init_schema()
+    app.state.videofor_profile = await load_profile(db)
 
     state = StateCache(settings.tz)
     today = state.today()
@@ -142,7 +145,11 @@ async def lifespan(app: FastAPI):
         old_count = 2 * len([ind for ind in state.indicators if board.line(ind.key).enabled])
         previous_area_count = old_count + (1 if had_panel else 0)
 
-    tablo_url        = await db.get_config("tablo_url")        or settings.tablo_url
+    tablo_url = await gateway_url(db)
+    if tablo_url and not previous_area_count:
+        # The gateway keeps areas across app restarts. A clear can be the
+        # first command, before this process has sent a single frame.
+        previous_area_count = len(render_areas(state.indicators, state.values, board, BOARD_W, BOARD_H, day=today))
     tablo_token      = await db.get_config("tablo_token")      or settings.tablo_token
     tablo_matrix_ip  = await db.get_config("tablo_matrix_ip")  or settings.tablo_matrix_ip
     tablo_matrix_pass= await db.get_config("tablo_matrix_pass")or settings.tablo_matrix_pass
@@ -157,14 +164,15 @@ async def lifespan(app: FastAPI):
     tablo.start()
     width, height = BOARD_W, BOARD_H
     for _ in range(16):
-        if tablo.connected:
+        if not tablo_url or tablo.connected:
             break
         await asyncio.sleep(0.5)
     if tablo.device:
         width = tablo.device.get("width", width)
         height = tablo.device.get("height", height)
 
-    pusher = Pusher(tablo, db, state, board, settings.push_retry_seconds, width, height)
+    paused = await db.get_config(PAUSE_KEY) == "1"
+    pusher = Pusher(tablo, db, state, board, settings.push_retry_seconds, width, height, paused=paused)
     if had_panel or legacy_rows or await db.is_dirty():
         pusher.mark_dirty("startup")
     pusher_task = asyncio.create_task(pusher.run())
@@ -173,19 +181,37 @@ async def lifespan(app: FastAPI):
     app.state.cache = state
     app.state.board = board
     app.state.tablo = tablo
-    app.state.rules = await db.load_rules()
     app.state.pusher = pusher
     app.state.lock = asyncio.Lock()
+    app.state.videofor_wakeup = asyncio.Event()
+    videofor_task = asyncio.create_task(videofor.run_worker(app.state))
     logger.info("Сервис запущен, день %s, пояс %s, панель %dx%d", today, state.tz, width, height)
 
-    yield
-
-    pusher_task.cancel()
-    await tablo.close()
-    await db.close()
+    try:
+        yield
+    finally:
+        videofor_task.cancel()
+        pusher_task.cancel()
+        await asyncio.gather(videofor_task, pusher_task, return_exceptions=True)
+        await tablo.close()
+        await db.close()
 
 
 app = FastAPI(title="videofor-tablo integration", lifespan=lifespan)
+app.include_router(videofor.router)
+app.include_router(transfer.router)
+app.include_router(journal.router)
+
+
+@app.put("/api/videofor/configuration")
+async def import_configuration(body: transfer.Package, request: Request):
+    state = request.app.state
+    async with state.lock:
+        await transfer.import_config(state, body)
+        await _reload_locked(request.app)
+    state.pusher.mark_dirty("reload")
+    return {"indicators": len(body.indicators), "sources": len(body.sources)}
+
 
 app.add_middleware(
     CORSMiddleware,
@@ -198,11 +224,20 @@ app.add_middleware(
 @app.middleware("http")
 async def admin_guard(request: Request, call_next):
     path = request.url.path
-    if (
-        settings.api_key
-        and request.method != "OPTIONS"
-        and path.startswith("/api/")
-        and not hmac.compare_digest(request.headers.get("x-api-key") or "", settings.api_key)
+    webhook = request.method == "POST" and path == videofor.WEBHOOK
+    receiver = profile(request.app.state)
+    if webhook and not receiver.active:
+        resp = JSONResponse(status_code=503, content={"message": "Приём Videofor отключён"})
+    elif (
+        not settings.api_key and path.startswith(("/api/videofor/", "/api/journal", "/api/state/reset"))
+        and path != "/api/videofor/sources"
+    ):
+        resp = JSONResponse(status_code=503, content={"message": "Задайте ключ управления API_KEY"})
+    elif webhook and not receiver.authorized(request.headers):
+        resp = JSONResponse(status_code=401, content={"message": "Unauthorized"})
+    elif (
+        not webhook and settings.api_key and request.method != "OPTIONS" and path.startswith("/api/")
+        and not hmac.compare_digest(request.headers.get("x-api-key", "").encode(), settings.api_key.encode())
     ):
         resp = JSONResponse(
             status_code=401,
@@ -218,9 +253,15 @@ async def admin_guard(request: Request, call_next):
 
 @app.exception_handler(RequestValidationError)
 async def validation_handler(request: Request, exc: RequestValidationError):
+    message = "Invalid request body"
+    if request.url.path.startswith("/api/videofor/"):
+        issue = exc.errors()[0]
+        field = ".".join(str(item) for item in issue["loc"][1:])
+        message = issue["msg"].removeprefix("Value error, ") if issue["type"] == "value_error" else (
+            f"Проверьте поле {field}" if field else "Некорректный формат данных")
     return JSONResponse(
         status_code=400,
-        content={"status": "error", "message": "Invalid request body"},
+        content={"status": "error", "message": message},
     )
 
 
@@ -230,52 +271,6 @@ async def http_exception_handler(request: Request, exc: HTTPException):
         status_code=exc.status_code,
         content={"status": "error", "message": str(exc.detail)},
     )
-
-
-@app.post("/api/events")
-async def receive_event(
-    event: EventIn,
-    request: Request,
-    x_api_key: str | None = Header(default=None),
-):
-    if settings.api_key and not hmac.compare_digest(x_api_key or "", settings.api_key):
-        raise HTTPException(status_code=401, detail="Unauthorized")
-
-    cache: StateCache = request.app.state.cache
-    await request.app.state.db.record_observed_event(event)
-    matched = match_rules(request.app.state.rules, event.event_type)
-    if not matched:
-        await request.app.state.db.record_unmatched_event(event)
-        raise HTTPException(status_code=400, detail="Invalid event type")
-
-    if event.event_time.tzinfo is None:
-        event.event_time = event.event_time.replace(tzinfo=cache.tz)
-
-    async with request.app.state.lock:
-        cache.rollover_if_needed()
-        old_vals: dict[str, int] = {}
-        changes: dict[str, int] = {}
-        for rule in matched:
-            if rule.indicator_key not in old_vals:
-                old_vals[rule.indicator_key] = cache.values.get(rule.indicator_key, 0)
-            current = changes.get(rule.indicator_key, old_vals[rule.indicator_key])
-            changes[rule.indicator_key] = apply_op(rule.op, current, event.value)
-        await request.app.state.db.record_event(event, changes, cache.day)
-        cache.values.update(changes)
-        cache.updated_at = cache.now()
-
-    ind_by_key = {ind.key: ind.display_name for ind in cache.indicators}
-    parts = []
-    for key, new_val in changes.items():
-        delta = new_val - old_vals.get(key, 0)
-        name = ind_by_key.get(key, key)
-        parts.append(f"{name} {'+' if delta >= 0 else ''}{delta}")
-    request.app.state.pusher.mark_dirty("event", details="; ".join(parts))
-    return {
-        "status": "success",
-        "message": "Data received and displayed",
-        "received_at": cache.now().isoformat(timespec="seconds"),
-    }
 
 
 @app.get("/api/state")
@@ -374,6 +369,8 @@ async def preview_draft(raw: dict, request: Request):
 
 @app.get("/api/display/preview")
 async def get_display_preview(request: Request):
+    if request.app.state.pusher.paused:
+        return {"areas": []}
     cache: StateCache = request.app.state.cache
     board: BoardConfig = request.app.state.board
     tablo: TabloClient = request.app.state.tablo
@@ -387,21 +384,17 @@ async def get_display_preview(request: Request):
 
 @app.post("/api/display/push")
 async def push_display(request: Request):
-    request.app.state.pusher.mark_dirty("push")
+    await request.app.state.pusher.resume()
     return {"status": "ok"}
 
 
 @app.post("/api/display/clear")
 async def clear_display(request: Request):
-    tablo: TabloClient = request.app.state.tablo
-    pusher: Pusher = request.app.state.pusher
-    pusher.paused = True
-    pusher._dirty.clear()
     try:
-        await tablo.push_areas([])
+        await request.app.state.pusher.clear()
     except Exception as exc:
-        pusher.paused = False
-        raise HTTPException(status_code=502, detail=str(exc))
+        logger.warning("Не удалось выключить табло: %s", exc)
+        raise HTTPException(502, "Не удалось выключить табло. Проверьте подключение и повторите попытку.") from exc
     return {"status": "ok"}
 
 
@@ -453,6 +446,11 @@ class TabloConnectionIn(BaseModel):
     matrix_pass: str = ""
 
 
+async def gateway_url(db: Database) -> str:
+    saved = await db.get_config("tablo_url")
+    return settings.tablo_url if saved is None else saved
+
+
 @app.get("/api/tablo/connection")
 async def get_tablo_connection(request: Request):
     db: Database = request.app.state.db
@@ -460,7 +458,7 @@ async def get_tablo_connection(request: Request):
     cur_token = await db.get_config("tablo_token") or settings.tablo_token
     cur_pass = await db.get_config("tablo_matrix_pass") or settings.tablo_matrix_pass
     return {
-        "url":             await db.get_config("tablo_url")         or settings.tablo_url,
+        "url":             await gateway_url(db),
         "token":           "",
         "has_token":       bool(cur_token),
         "matrix_ip":       await db.get_config("tablo_matrix_ip")   or settings.tablo_matrix_ip,
@@ -487,7 +485,12 @@ async def put_tablo_connection(body: TabloConnectionIn, request: Request):
     await db.set_config("tablo_token",       new_token)
     await db.set_config("tablo_matrix_ip",   body.matrix_ip.strip())
     await db.set_config("tablo_matrix_pass", new_pass)
-    _spawn(tablo.reconfigure(url, new_token, body.matrix_ip.strip(), new_pass))
+    pusher = request.app.state.pusher
+    async with pusher.output_lock:
+        await tablo.reconfigure(url, new_token, body.matrix_ip.strip(), new_pass)
+        pusher.last_push_at = None
+        if url:
+            pusher.mark_dirty("config")
     return {"status": "ok"}
 
 
@@ -519,93 +522,57 @@ async def adjust_state(body: AdjustIn, request: Request):
         cache.rollover_if_needed()
         current = cache.values.get(body.key, 0)
         new_val = max(0, current + body.delta)
+        if body.key not in cache.values or new_val > 2_147_483_647:
+            raise HTTPException(400, "Проверьте показатель и значение")
+        await request.app.state.db.adjust_counter(cache.day, body.key, current, new_val)
         cache.values[body.key] = new_val
         cache.updated_at = cache.now()
-        await request.app.state.db.set_counter_value(cache.day, body.key, new_val)
     request.app.state.pusher.mark_dirty("adjust")
     return {"key": body.key, "value": new_val}
 
 
-@app.get("/api/event-catalog")
-async def get_event_catalog(request: Request):
-    db: Database = request.app.state.db
-    board: BoardConfig = request.app.state.board
-    observed = await db.list_observed_events()
-    indicators = await db.load_all_indicators()
-    rules = await db.load_all_rules()
+class ResetIn(BaseModel):
+    expected: dict[str, StrictInt] = Field(min_length=1)
 
-    ind_by_key = {i["key"]: i for i in indicators}
-    obs_by_type = {o["event_type"]: o for o in observed}
-    rules_by_event: dict[str, list[dict]] = {}
-    for r in rules:
-        rules_by_event.setdefault(r["event_type"], []).append(r)
 
-    events = []
-    for et in sorted(set(obs_by_type) | set(rules_by_event)):
-        o = obs_by_type.get(et)
-        mappings = []
-        for r in rules_by_event.get(et, []):
-            ind = ind_by_key.get(r["indicator_key"])
-            mappings.append(
-                {
-                    "indicator_key": r["indicator_key"],
-                    "display_name": ind["display_name"] if ind else r["indicator_key"],
-                    "op": r["op"],
-                    "checkpoint": r["checkpoint"],
-                    "rule_enabled": r["enabled"],
-                    "indicator_enabled": bool(ind and ind["enabled"]),
-                    "line_enabled": board.line(r["indicator_key"]).enabled,
-                }
-            )
-        if not mappings:
-            status = "unhandled"
-        elif any(
-            m["rule_enabled"] and m["indicator_enabled"] and m["line_enabled"]
-            for m in mappings
-        ):
-            status = "displayed"
-        else:
-            status = "configured"
-        events.append(
-            {
-                "event_type": et,
-                "object_type": o["object_type"] if o else None,
-                "checkpoint": o["checkpoint"] if o else None,
-                "count": o["count"] if o else 0,
-                "last_seen": o["last_seen"].isoformat() if o and o["last_seen"] else None,
-                "observed": o is not None,
-                "received": bool(o and o["count"] > 0),
-                "status": status,
-                "mappings": mappings,
-            }
-        )
+@app.post("/api/state/reset")
+async def reset_state(body: ResetIn, request: Request):
+    state = request.app.state
+    cache = state.cache
+    keys = list(body.expected)
+    async with state.lock:
+        cache.rollover_if_needed()
+        if not body.expected.keys() <= cache.values.keys():
+            raise HTTPException(400, "Выберите активные показатели")
+        if any(cache.values[key] != value for key, value in body.expected.items()):
+            raise HTTPException(409, "Значения изменились. Проверьте их и подтвердите сброс заново.")
+        async with state.db.pool.acquire() as conn, conn.transaction():
+            if await conn.fetchval(
+                """select exists (select 1 from videofor_inbox
+                   where status='pending' and indicator_key=any($1::text[]))""", keys):
+                raise HTTPException(409, "Дождитесь обработки поступивших событий и повторите сброс.")
+            await conn.executemany(
+                """insert into counter_values (day,indicator_key,value) values ($1,$2,0)
+                   on conflict (day,indicator_key) do update set value=0, updated_at=now()""",
+                [(cache.day, key) for key in keys])
+            await conn.executemany(
+                """insert into counter_activity (origin,indicator_key,op,amount,before_value,after_value)
+                   values ('manual',$1,'reset',0,$2,0)""", list(body.expected.items()))
+        cache.values.update(dict.fromkeys(keys, 0))
+        cache.updated_at = cache.now()
+        state.pusher.mark_dirty("reset", details=", ".join(keys))
+        return cache.snapshot()
 
-    unmatched = await db.list_unmatched_events()
-    return {
-        "unmatched": [
-            {**event, "last_seen": event["last_seen"].isoformat(timespec="seconds")}
-            for event in unmatched
-        ],
-        "events": events,
-        "indicators": [
-            {
-                "key": i["key"],
-                "display_name": i["display_name"],
-                "kind": i["kind"],
-                "sort_order": i["sort_order"],
-                "enabled": i["enabled"],
-                "line_enabled": board.line(i["key"]).enabled,
-            }
-            for i in indicators
-        ],
-    }
+
+@app.get("/api/indicators")
+async def get_indicators(request: Request):
+    return {"indicators": await request.app.state.db.load_all_indicators()}
 
 
 @app.post("/api/indicators")
 async def create_indicator(body: IndicatorIn, request: Request):
     db: Database = request.app.state.db
-    base = body.key or (body.rule.event_type if body.rule else body.display_name)
-    key = slugify(base)
+    key = slugify(body.key or body.display_name)
     if not key and not body.key:
         key = f"indicator_{uuid4().hex}"
     if not key:
@@ -618,8 +585,6 @@ async def create_indicator(body: IndicatorIn, request: Request):
         else await db.max_sort_order() + 10
     )
     await db.create_indicator(key, body.display_name, body.kind, sort_order)
-    if body.rule:
-        await db.create_rule(body.rule.event_type, None, key, body.rule.op)
     await reload_dictionaries(request.app)
     return {"status": "ok", "key": key}
 
@@ -647,39 +612,6 @@ async def delete_indicator(key: str, request: Request):
         raise HTTPException(status_code=404, detail=f"Indicator '{key}' not found")
     await db.delete_indicator(key)
     await reload_dictionaries(request.app, prune=True)
-    return {"status": "ok"}
-
-
-@app.post("/api/event-rules")
-async def create_event_rule(body: RuleIn, request: Request):
-    db: Database = request.app.state.db
-    if not body.indicator_key:
-        raise HTTPException(status_code=400, detail="indicator_key is required")
-    if not await db.indicator_exists(body.indicator_key):
-        raise HTTPException(
-            status_code=404, detail=f"Indicator '{body.indicator_key}' not found"
-        )
-    await db.create_rule(body.event_type, None, body.indicator_key, body.op)
-    await reload_dictionaries(request.app)
-    return {"status": "ok"}
-
-
-@app.delete("/api/event-rules")
-async def delete_event_rule(event_type: str, indicator_key: str, request: Request):
-    await request.app.state.db.delete_rule(event_type, indicator_key)
-    await reload_dictionaries(request.app)
-    return {"status": "ok"}
-
-
-@app.delete("/api/unmatched-events")
-async def dismiss_unmatched_event(event_type: str, request: Request, checkpoint: str | None = None):
-    await request.app.state.db.delete_unmatched_event(event_type, checkpoint)
-    return {"status": "ok"}
-
-
-@app.delete("/api/event-catalog/{event_type}")
-async def dismiss_observed_event(event_type: str, request: Request):
-    await request.app.state.db.delete_observed_event(event_type)
     return {"status": "ok"}
 
 

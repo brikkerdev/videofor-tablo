@@ -2,11 +2,12 @@
 <html dir="ltr" lang="ru">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="user-scalable=no,initial-scale=1,maximum-scale=1,minimum-scale=1,width=device-width">
+<meta name="viewport" content="initial-scale=1,width=device-width">
 <title>Информационное табло</title>
 <link href="/ui/vendor/material-icons.css" rel="stylesheet">
 <link href="/ui/vendor/codemirror/lib/codemirror.css" rel="stylesheet">
 <link href="/ui/style.css" rel="stylesheet">
+<link href="/ui/videofor.css" rel="stylesheet">
 <style>[v-cloak]{display:none!important}</style>
 <script>
 (() => {
@@ -75,13 +76,12 @@
         </div>
 
         <div class="topbar-actions">
-          <button v-if="status?.paused" class="btn btn-primary" :disabled="pushing" @click="pushNow" type="button">
-            <i class="material-icons" :class="{ spin: pushing }">{{ pushing ? 'sync' : 'play_arrow' }}</i>
-            <span>{{ pushing ? 'Запуск…' : 'Запустить табло' }}</span>
-          </button>
-          <button v-else class="btn btn-ghost btn-danger-outline" :disabled="clearing" @click="clearBoard" type="button">
-            <i class="material-icons" :class="{ spin: clearing }">{{ clearing ? 'sync' : 'layers_clear' }}</i>
-            <span>{{ clearing ? 'Очистка…' : 'Очистить табло' }}</span>
+          <button type="button" class="btn display-toggle" :class="status?.paused ? 'btn-primary' : 'btn-ghost'"
+                  :disabled="!status || togglingDisplay" :aria-busy="togglingDisplay" @click="toggleDisplay"
+                  :aria-label="status?.paused ? 'Включить табло' : 'Выключить табло'"
+                  :title="status?.paused ? 'Показать актуальные значения' : 'Погасить экран и продолжить подсчёт'">
+            <i aria-hidden="true" class="material-icons" :class="{ spin: togglingDisplay }">{{ togglingDisplay ? 'sync' : 'power_settings_new' }}</i>
+            <span>{{ status?.paused ? 'Включить' : 'Выключить' }}<span class="wide-label"> табло</span></span>
           </button>
           <button class="icon-btn theme-btn" @click="toggleTheme" type="button"
                   :title="theme === 'dark' ? 'Светлая тема' : 'Тёмная тема'">
@@ -93,31 +93,41 @@
 
     <main class="container">
       <nav class="tabs" role="tablist">
-        <button type="button" class="tab-btn" :class="{ active: tab==='overview' }" @click="tab='overview'">
+        <button type="button" class="tab-btn" :class="{ active: tab==='overview' }" @click="switchTab('overview')">
           <i class="material-icons">dashboard</i>
           <span>Обзор</span>
         </button>
-        <button type="button" class="tab-btn" :class="{ active: tab==='settings' }" @click="tab='settings'">
+        <button type="button" class="tab-btn" :class="{ active: tab==='settings' }" @click="switchTab('settings')">
           <i class="material-icons">tune</i>
-          <span>Настройка вывода</span>
+          <span class="wide-label">Настройка вывода</span><span class="short-label">Экран</span>
           <span v-if="hasDraft" class="tab-dot" title="Есть несохранённые изменения"></span>
         </button>
-        <button type="button" class="tab-btn" :class="{ active: tab==='metrics' }" @click="tab='metrics'">
+        <button type="button" class="tab-btn" :class="{ active: tab==='metrics' }" @click="switchTab('metrics')">
           <i class="material-icons">analytics</i>
-          <span>Показатели и события</span>
+          <span class="wide-label">Показатели и события</span><span class="short-label">Метрики</span>
         </button>
-        <button type="button" class="tab-btn" :class="{ active: tab==='connection' }" @click="tab='connection'">
+        <button type="button" class="tab-btn" :class="{ active: tab==='connection' }" @click="switchTab('connection')">
           <i class="material-icons">settings_ethernet</i>
-          <span>Подключение</span>
+          <span class="wide-label">Подключение</span><span class="short-label">Связь</span>
         </button>
       </nav>
 
       <!-- ═══════════════════════ ОБЗОР ═══════════════════════ -->
       <section v-if="tab==='overview'" class="section-stack">
+        <div v-if="vf.config" class="vf-between vf-overview">
+          <button type="button" class="vf-link" @click="openConnection('receiver')">
+            <i class="material-icons">videocam</i>
+            {{vf.config.active ? vf.config.last_seen?'Видеофор · '+vf.time(vf.config.last_seen,true):'Видеофор · ожидаем события' : 'Подключить Видеофор'}}
+          </button>
+          <div class="row-inline">
+            <button type="button" class="btn btn-ghost" @click="openJournal()"><i class="material-icons">history</i>Журнал</button>
+            <button type="button" class="btn btn-secondary" :disabled="vf.busy" @click="vf.compose()"><i class="material-icons">data_object</i>Отправить JSON</button>
+          </div>
+        </div>
         <div class="card led-card">
           <div class="card-head">
             <div>
-              <h2 class="card-title">Текущий экран табло</h2>
+              <h2 class="card-title" aria-live="polite">{{ status?.paused ? 'Табло выключено' : 'Текущий экран табло' }}</h2>
               <span v-if="lastPushLine" class="card-sub">{{ lastPushLine }}</span>
             </div>
             <div class="card-head-right">
@@ -136,8 +146,8 @@
 
         <div class="metrics-grid" v-if="stateData">
           <div class="card kpi-card" v-for="ind in stateData.indicators" :key="ind.key">
-            <div class="kpi-label">{{ ind.display_name }}</div>
-            <div class="kpi-value">{{ ind.value }}</div>
+            <button type="button" class="kpi-label kpi-link" @click="showMetric(ind.key)" title="Показатель и правила">{{ind.display_name}} <i class="material-icons">chevron_right</i></button>
+            <div class="kpi-value">{{ind.value}}</div>
             <div class="kpi-actions">
               <button class="adj-btn adj-neg" @click="adjust(ind.key, -adjustStep)" type="button">−{{ adjustStep }}</button>
               <button class="adj-btn adj-neg" @click="adjust(ind.key, -1)" type="button">−1</button>
@@ -148,7 +158,10 @@
         </div>
 
         <div class="step-bar" v-if="stateData">
-          <span class="muted">Шаг быстрой корректировки:</span>
+          <button type="button" v-if="vf.config && stateData.indicators.length" class="btn btn-ghost btn-sm" @click="vf.openReset()" :disabled="vf.busy">
+            <i class="material-icons">restart_alt</i>Сбросить показатели
+          </button>
+          <span class="muted">Шаг корректировки</span>
           <input type="number" class="input input-sm" v-model.number="adjustStep" min="1" max="9999" style="width:76px;text-align:center">
         </div>
       </section>
@@ -372,7 +385,7 @@
             <i class="material-icons" :class="hasDraft ? 'text-warn' : 'text-ok'">
               {{ hasDraft ? 'edit_note' : 'check_circle' }}
             </i>
-            <span>{{ hasDraft ? 'Есть несохранённые изменения' : 'Все изменения применены к табло' }}</span>
+            <span>{{ hasDraft ? 'Есть несохранённые изменения' : status?.paused ? 'Изменения сохранены. Табло выключено' : 'Все изменения применены к табло' }}</span>
           </div>
           <div class="row-inline">
             <button v-if="hasDraft" class="btn btn-ghost" @click="discardDraft" type="button">
@@ -382,129 +395,178 @@
                     :disabled="saving || importing || !hasDraft || !!jsonError || jsonChecking"
                     @click="save" type="button">
               <i class="material-icons" :class="{ spin: saving }">{{ saving ? 'sync' : 'check' }}</i>
-              {{ saving ? 'Применение…' : 'Применить к табло' }}
+              {{ saving ? 'Сохранение…' : status?.paused ? 'Сохранить' : 'Применить к табло' }}
             </button>
           </div>
         </div>
       </section>
 
-      <!-- ═══════════════════════ ПОКАЗАТЕЛИ И СОБЫТИЯ ═══════════════════════ -->
-      <section v-if="tab==='metrics'" class="section-stack">
-        <datalist id="metric-event-types">
-          <option v-for="event in eventTypeList" :key="event" :value="event"></option>
-        </datalist>
-
-        <div class="page-head">
-          <div>
-            <h2 class="page-title">Показатели и события</h2>
-            <p class="card-sub">Правила применяются сразу после сохранения.</p>
-          </div>
+      <!-- Показатели, источники и общая история -->
+      <section v-if="tab==='metrics'" class="vf">
+        <header class="vf-head">
+          <h2>Показатели и события</h2>
           <div class="row-inline">
-            <button class="btn btn-secondary btn-sm" type="button" @click="refreshMetrics">
-              <i class="material-icons">refresh</i> Обновить
+            <button type="button" class="btn btn-secondary" v-if="vf.config && !vf.editor && vf.page!=='metrics'" :disabled="vf.busy" @click="vf.compose()">
+              <i class="material-icons">data_object</i>Отправить JSON
             </button>
-            <button class="btn btn-primary btn-sm" type="button" @click="startNewIndicator">
-              <i class="material-icons">add</i> Добавить показатель
+            <button type="button" class="icon-btn" title="Обновить данные" @click="vf.refresh()" :disabled="vf.busy"><i class="material-icons">refresh</i></button>
+            <button type="button" class="btn btn-primary" @click="startNewIndicator" v-if="vf.page==='metrics' && !vf.editor && !createForm">
+              <i class="material-icons">add</i><span>Добавить<span class="wide-label"> показатель</span></span>
             </button>
           </div>
-        </div>
+        </header>
+        <nav class="vf-nav" aria-label="Показатели и события">
+          <button type="button" v-for="(label,id) in vf.tabs" :key="id" @click="vf.go(id)"
+                  :class="{active:vf.page===id}" :disabled="vf.busy || (!vf.config && id==='journal')">
+            {{label}} <span v-if="id==='sources' && vf.unbound" class="vf-count" title="Источники без правил">{{vf.unbound}}</span>
+          </button>
+        </nav>
+        <div v-if="vf.error" class="alert-error" role="alert">{{vf.error}}</div>
+        <div v-if="!apiKey" class="vf-banner">Чтобы подключить камеры и открыть журнал, задайте API_KEY на сервере и войдите в панель.</div>
 
-        <div v-if="!catalog" class="card muted" style="text-align:center;padding:32px">Загрузка показателей…</div>
-
-        <article v-for="ind in catalog?.indicators || []" :key="ind.key" class="card metric-card">
-          <div class="metric-head">
-            <div class="metric-identity">
-              <template v-if="editForm && editForm.key === ind.key">
-                <form class="metric-edit-form" @submit.prevent="submitEdit">
-                  <label class="field">
-                    <span class="field-label">Название</span>
-                    <input ref="editName" class="input" required maxlength="120" v-model.trim="editForm.display_name">
-                  </label>
-                  <label class="field">
-                    <span class="field-label">Когда сбрасывать</span>
-                    <select class="input" v-model="editForm.kind">
-                      <option value="daily">В начале нового дня</option>
-                      <option value="gauge">Не сбрасывать автоматически</option>
+        <template v-if="vf.editor && vf.rule && vf.activeSource">
+          <div class="vf-between">
+            <div class="row-inline">
+              <button type="button" class="icon-btn icon-btn-sm" title="Назад" @click="vf.go(vf.page)"><i class="material-icons">arrow_back</i></button>
+              <h3>{{vf.activeSource.configuration_name || vf.activeSource.event_type}}</h3>
+              <code>{{vf.activeSource.event_type}}</code>
+            </div>
+            <button type="button" class="btn btn-primary" @click="vf.saveRules()" :disabled="vf.busy">
+              <i class="material-icons">check</i> Сохранить правила
+            </button>
+          </div>
+          <datalist id="vf-fields"><option v-for="f in vf.fields" :key="f.path" :value="f.path">{{ f.value }}</option></datalist>
+          <datalist id="vf-numbers"><option v-for="f in vf.fields.filter(f=>f.number)" :key="f.path" :value="f.path">{{f.value}}</option></datalist>
+          <div class="vf-split">
+            <section class="card vf-stack">
+              <div class="vf-between">
+                <h3>Правила обработки</h3>
+                <button class="vf-link" type="button" @click="vf.addRule()" :disabled="vf.editor.rules.length>=64"><i class="material-icons">add</i> Добавить правило</button>
+              </div>
+              <div>
+                <div class="vf-steps">
+                  <button type="button" v-for="(r,i) in vf.editor.rules" :key="i" :class="{active:vf.selected===i}" @click="vf.selected=i">
+                    <span>{{ i+1 }}</span>{{r.name || 'Правило ' + (i+1)}}<span v-if="!r.enabled"> · отключено</span>
+                  </button>
+                </div>
+                <div class="vf-sub">Срабатывает первое подходящее включённое правило.</div>
+              </div>
+              <div class="vf-between">
+                <label class="field vf-grow"><span class="field-label">Название правила</span>
+                  <input class="input" v-model="vf.rule.name" placeholder="Например, вход ученика" maxlength="120">
+                </label>
+                <div class="row-inline vf-sort" v-if="vf.editor.rules.length>1">
+                  <button type="button" class="icon-btn" title="Раньше" @click="vf.move(-1)" :disabled="!vf.selected"><i class="material-icons">arrow_upward</i></button>
+                  <button type="button" class="icon-btn" title="Позже" @click="vf.move(1)" :disabled="vf.selected===vf.editor.rules.length-1"><i class="material-icons">arrow_downward</i></button>
+                  <button type="button" class="icon-btn" title="Удалить правило" @click="vf.removeRule()"><i class="material-icons">delete_outline</i></button>
+                </div>
+              </div>
+              <label class="vf-check">
+                <input type="checkbox" v-model="vf.rule.enabled"> Правило включено
+              </label>
+              <div class="vf-part">
+                <div class="vf-between">
+                  <strong>Если все условия выполнены</strong>
+                  <button type="button" class="vf-link" @click="vf.addCondition()" :disabled="vf.rule.conditions.length>=16"><i class="material-icons">add</i> Условие</button>
+                </div>
+                <div class="vf-sub" v-if="!vf.rule.conditions.length">Без условий правило подходит для всех событий источника.</div>
+                <div class="vf-condition" v-for="(c,i) in vf.rule.conditions" :key="i">
+                  <input class="input vf-mono" v-model.trim="c.path" placeholder="meta.role" aria-label="Поле JSON" list="vf-fields">
+                  <select class="input" v-model="c.op" aria-label="Сравнение">
+                    <option value="eq">равно</option><option value="ne">не равно</option>
+                    <option value="exists">есть поле</option><option value="missing">нет поля</option>
+                  </select>
+                  <input v-if="['eq','ne'].includes(c.op)" class="input" v-model="c.value" placeholder="Значение" aria-label="С чем сравнить">
+                  <span v-else></span>
+                  <button class="icon-btn icon-btn-sm" type="button" title="Убрать условие" @click="vf.rule.conditions.splice(i,1)"><i class="material-icons">close</i></button>
+                </div>
+              </div>
+              <div class="vf-part">
+                <strong>Что изменить</strong>
+                <div class="params-grid">
+                  <label class="field"><span class="field-label">Показатель</span>
+                    <select class="input" v-model="vf.rule.indicator_key">
+                      <option value="" disabled>Выберите показатель</option>
+                      <option v-for="ind in vf.indicators" :key="ind.key" :value="ind.key">{{ind.display_name}}</option>
                     </select>
                   </label>
-                  <div class="row-inline">
-                    <button class="btn btn-primary btn-sm" type="submit" :disabled="savingEvent || !editForm.display_name">Сохранить</button>
-                    <button class="btn btn-ghost btn-sm" type="button" @click="editForm=null">Отмена</button>
-                  </div>
-                </form>
-              </template>
-              <template v-else>
-                <div class="row-inline">
-                  <button type="button" class="metric-name-btn" @click="editIndicator(ind)">
-                    {{ ind.display_name }}
-                    <i class="material-icons">edit</i>
+                  <label class="field"><span class="field-label">Действие</span>
+                    <select class="input" v-model="vf.rule.op" @change="vf.rule.op==='set' && vf.rule.value_path===null && (vf.rule.value_path='object_count')">
+                      <option v-for="(label,id) in vf.actions" :key="id" :value="id">{{label}}</option>
+                    </select>
+                  </label>
+                  <label class="field"><span class="field-label">Источник значения</span>
+                    <select class="input" :value="vf.rule.value_path === null ? 'fixed':'field'" @change="vf.rule.value_path=$event.target.value==='field'?'':null">
+                      <option value="fixed">Число</option><option value="field">Поле JSON</option>
+                    </select>
+                  </label>
+                  <label v-if="vf.rule.value_path===null" class="field"><span class="field-label">Число</span>
+                    <input type="number" class="input" min="0" max="2147483647" v-model.number="vf.rule.amount">
+                  </label>
+                  <label v-else class="field"><span class="field-label">Путь к числу</span>
+                    <input class="input vf-mono" v-model.trim="vf.rule.value_path" list="vf-numbers" placeholder="meta.count">
+                  </label>
+                </div>
+              </div>
+              <label v-if="vf.activeSource.unmapped && vf.editor.rules.some(r=>r.enabled)" class="vf-check">
+                <input type="checkbox" v-model="vf.editor.replay">
+                Учесть события без привязки ({{vf.activeSource.unmapped}})
+              </label>
+              <div class="vf-between">
+                <button class="btn btn-ghost" type="button" @click="vf.go(vf.page)">Отмена</button>
+                <button class="link-btn danger" v-if="vf.activeSource.rules.length" type="button" @click="vf.saveRules(true)" :disabled="vf.busy">Снять все правила</button>
+                <button type="button" class="btn btn-primary vf-mobile" @click="vf.saveRules()" :disabled="vf.busy">Сохранить правила</button>
+              </div>
+            </section>
+            <aside class="vf-stack">
+              <section class="card vf-stack">
+                <div class="vf-between">
+                  <h3>Пробный расчёт</h3>
+                  <button type="button" class="btn btn-secondary btn-sm" @click="vf.check()" :disabled="vf.busy || !vf.editor.record">
+                    <i class="material-icons">play_arrow</i> Проверить
                   </button>
-                  <span class="chip-mono">{{ ind.key }}</span>
-                  <span v-if="!ind.enabled" class="badge badge-warn">Отключён</span>
                 </div>
-                <div class="card-sub" style="margin-top:4px">
-                  {{ ind.kind === 'daily' ? 'За день · сброс в начале нового дня' : 'Текущее значение · сохраняется при смене дня' }}
+                <div aria-live="polite">
+                  <div v-if="vf.previewError" class="text-err">{{vf.previewError}}</div>
+                  <div v-else-if="vf.preview?.status==='preview'" class="vf-outcome">
+                    <div class="vf-between">
+                      <b>{{vf.indicator(vf.preview.rule.indicator_key)}}</b>
+                      <strong>{{vf.preview.before_value}} → {{vf.preview.after_value}}</strong>
+                    </div>
+                    <div>Правило {{vf.preview.position}} · {{vf.preview.rule.name || vf.actions[vf.preview.rule.op]}} · {{vf.actions[vf.preview.rule.op]}} {{vf.preview.amount}}</div>
+                  </div>
+                  <div v-else-if="vf.preview" class="text-warn">{{vf.preview.reason}}</div>
+                  <div v-else class="vf-sub">Показывает, как выбранный запрос изменил бы текущее значение. Результат не сохраняется.</div>
                 </div>
-              </template>
-            </div>
-            <div class="metric-current">
-              <span class="card-sub">Сейчас</span>
-              <strong>{{ metricValue(ind.key) }}</strong>
-            </div>
+              </section>
+              <section class="card vf-stack">
+                <div class="vf-between">
+                  <h3>Событие {{vf.editor.record ? '№' + vf.editor.record : ''}}</h3>
+                  <button class="vf-link" type="button" v-if="vf.editor.sample" @click="vf.raw=!vf.raw">{{vf.raw?'Поля события':'Исходный JSON'}}</button>
+                </div>
+                <div class="vf-sub" v-if="!vf.editor.sample">После первого запроса здесь появится пример события.</div>
+                <pre v-else-if="vf.raw" class="vf-json">{{vf.json(vf.editor.sample)}}</pre>
+                <template v-else>
+                  <div class="vf-sub">{{vf.time(vf.editor.time,true)}} · Нажмите на поле, чтобы добавить условие.</div>
+                  <div class="vf-fields">
+                    <button v-for="f in vf.fields" :key="f.path" type="button" @click="vf.addCondition(f)" :disabled="vf.rule.conditions.length>=16"
+                            :class="{used:vf.rule.conditions.some(c=>c.path===f.path) || vf.rule.value_path===f.path}" :title="f.path + ' = ' + f.value">
+                      <span>{{f.path}}</span><b>{{f.value}}</b><i class="material-icons">add</i>
+                    </button>
+                  </div>
+                </template>
+              </section>
+            </aside>
           </div>
+        </template>
 
-          <div class="rules-list">
-            <div class="rules-head">
-              <span>Событие VIDEOFOR</span>
-              <span>Действие</span>
-              <span></span>
-            </div>
-            <div v-for="rule in triggersByIndicator[ind.key] || []" :key="rule.event_type" class="rule-row">
-              <code>{{ rule.event_type }}</code>
-              <span>{{ ruleText(rule.op) }}</span>
-              <button type="button" class="link-btn danger" @click="detachRule(rule.event_type, ind.key)">Удалить</button>
-            </div>
-            <div v-if="!(triggersByIndicator[ind.key] || []).length" class="muted" style="font-size:13px;padding:10px 0">
-              Правила не настроены
-            </div>
-          </div>
 
-          <div style="margin-top:12px">
-            <button v-if="!bindForm || bindForm.indicator_key !== ind.key" type="button"
-                    class="btn btn-secondary btn-sm" @click="openTrigger(ind)">
-              <i class="material-icons">add</i> Добавить правило
-            </button>
-          </div>
-
-          <form v-if="bindForm && bindForm.indicator_key === ind.key" class="inline-form" @submit.prevent="submitBind">
-            <div class="params-grid">
-              <label class="field">
-                <span class="field-label">Тип события VIDEOFOR</span>
-                <input class="input" required v-model.trim="bindForm.event_type" list="metric-event-types"
-                       autocomplete="off" placeholder="Выберите или введите свой">
-              </label>
-              <label class="field">
-                <span class="field-label">Действие</span>
-                <select class="input" v-model="bindForm.op">
-                  <option value="inc">Прибавить значение события</option>
-                  <option value="dec">Вычесть значение события</option>
-                  <option value="set">Установить значение события</option>
-                </select>
-              </label>
-            </div>
-            <p class="field-hint" style="margin:8px 0">{{ ruleExample(ind.key, bindForm.op) }}</p>
-            <div class="row-inline">
-              <button class="btn btn-primary btn-sm" type="submit" :disabled="savingEvent || !bindForm.event_type">Сохранить правило</button>
-              <button class="btn btn-ghost btn-sm" type="button" @click="bindForm=null">Отмена</button>
-            </div>
-          </form>
-        </article>
-
+        <template v-else-if="vf.page==='metrics'">
         <article v-if="createForm" ref="newIndicatorCard" class="card metric-card--new">
           <div class="card-head">
             <div>
               <h3 class="card-title">Новый показатель</h3>
-              <span class="card-sub">Заполните карточку и сохраните её</span>
+              <span class="card-sub">После создания можно добавить правило для камеры.</span>
             </div>
           </div>
           <form @submit.prevent="submitCreate">
@@ -521,83 +583,242 @@
                   <option value="gauge">Не сбрасывать автоматически</option>
                 </select>
               </label>
-              <label class="field">
-                <span class="field-label">Первое событие (необязательно)</span>
-                <input class="input" v-model.trim="createForm.event_type" list="metric-event-types"
-                       placeholder="Выберите или введите свой">
-              </label>
-              <label class="field">
-                <span class="field-label">Действие</span>
-                <select class="input" v-model="createForm.op">
-                  <option value="inc">Прибавить значение события</option>
-                  <option value="dec">Вычесть значение события</option>
-                  <option value="set">Установить значение события</option>
-                </select>
-              </label>
             </div>
             <div class="row-inline" style="margin-top:16px">
-              <button type="submit" class="btn btn-primary btn-sm" :disabled="savingEvent || !createForm.display_name">Создать показатель</button>
+              <button type="submit" class="btn btn-primary btn-sm" :disabled="savingIndicator || !createForm.display_name">Создать показатель</button>
               <button class="btn btn-ghost btn-sm" type="button" @click="createForm=null">Отмена</button>
             </div>
           </form>
         </article>
 
-        <section class="card">
-          <div class="card-head">
-            <div>
-              <h3 class="card-title">Необработанные события</h3>
-              <span class="card-sub">Сервис получил эти события, но правила для них пока не настроены</span>
+          <div class="vf-catalog" v-if="vf.current">
+            <aside class="card vf-index">
+              <div class="vf-index-title">Показатели <span>{{catalog.indicators.length}}</span></div>
+              <button type="button" v-for="item in catalog.indicators" :key="item.key" :aria-pressed="item.key===vf.current.key"
+                      @click="chooseMetric(item.key)">
+                <span>{{item.display_name}}<small>{{!item.enabled?'Отключён':item.kind==='daily'?'За день':'Текущее значение'}}</small></span>
+                <b>{{metricValue(item.key)}}</b>
+              </button>
+            </aside>
+            <section class="card vf-metric vf-stack" v-for="ind in [vf.current]" :key="ind.key">
+              <div class="vf-between">
+                <div class="vf-grow">
+                  <div class="row-inline">
+                    <button class="metric-name-btn" type="button" @click="editIndicator(ind)" title="Изменить показатель">
+                      {{ind.display_name}} <i class="material-icons">edit</i>
+                    </button>
+                    <span v-if="!ind.enabled" class="vf-tag warn">Отключён</span>
+                  </div>
+                  <div class="vf-sub">{{ind.kind==='daily'?'Сброс в начале дня':'Без ежедневного сброса'}}<span class="wide-label"> · {{ind.key}}</span></div>
+                </div>
+                <button class="btn btn-ghost btn-sm" type="button" v-if="vf.config" @click="vf.go('journal',ind.key)">
+                  <i class="material-icons">history</i> История
+                </button>
+              </div>
+              <template v-if="editForm && editForm.key === ind.key">
+                <form class="metric-edit-form" @submit.prevent="submitEdit">
+                  <label class="field">
+                    <span class="field-label">Название</span>
+                    <input ref="editName" class="input" required maxlength="120" v-model.trim="editForm.display_name">
+                  </label>
+                  <label class="field">
+                    <span class="field-label">Когда сбрасывать</span>
+                    <select class="input" v-model="editForm.kind">
+                      <option value="daily">В начале нового дня</option>
+                      <option value="gauge">Не сбрасывать автоматически</option>
+                    </select>
+                  </label>
+                  <div class="row-inline">
+                    <button class="btn btn-primary btn-sm" type="submit" :disabled="savingIndicator || !editForm.display_name">Сохранить</button>
+                    <button class="btn btn-ghost btn-sm" type="button" @click="editForm=null">Отмена</button>
+                  </div>
+                </form>
+              </template>
+
+              <div class="vf-totals">
+                <span>Текущее значение</span><strong>{{metricValue(ind.key)}}</strong>
+              </div>
+              <div class="vf-between">
+                <h3>Правила подсчёта</h3>
+                <button v-if="ind.enabled && vf.config && !pickingSource" class="vf-link" type="button" @click="pickSource()">
+                  <i class="material-icons">add</i> Добавить правило
+                </button>
+              </div>
+              <div class="vf-picker" v-if="pickingSource">
+                <div class="vf-between"><strong>Выберите камеру и сценарий</strong>
+                  <button type="button" class="icon-btn icon-btn-sm" title="Отмена" @click="pickingSource=false"><i class="material-icons">close</i></button>
+                </div>
+                <button class="vf-option" type="button" v-for="s in vf.bindable" :key="s.id" @click="addCameraRule(s,ind)">
+                  <i class="material-icons">videocam</i><span>{{s.configuration_name || s.event_type}}<small>{{s.event_type}} · {{s.camera_id.slice(0,8)}}</small></span>
+                  <i class="material-icons">chevron_right</i>
+                </button>
+                <div class="vf-sub" v-if="!vf.bindable.length">Камеры появятся после первого запроса с типом события и ID сценария.</div>
+              </div>
+              <div v-if="!vf.cameraRules.length && !pickingSource" class="vf-empty">
+                <i class="material-icons">rule</i><b>Пока нет правил</b><span>Выберите камеру и укажите, как её события меняют показатель.</span>
+              </div>
+              <div v-if="vf.mixedCounting" class="vf-count-note">
+                <i class="material-icons" aria-hidden="true">info_outline</i>
+                <span>Одни правила прибавляют или вычитают, другие задают число целиком. Если они учитывают одни и те же объекты, оставьте включённым один способ подсчёта.</span>
+              </div>
+              <div class="vf-rule-list">
+                <div class="vf-rule-row" v-for="item in vf.cameraRules" :key="item.source.id+'-'+item.position">
+                  <i class="material-icons vf-cam">videocam</i>
+                  <div>
+                    <b>{{item.rule.name || item.source.configuration_name || item.source.event_type}}</b>
+                    <span v-if="!item.rule.enabled" class="vf-tag">Отключено</span>
+                    <div class="vf-sub">{{item.source.configuration_name || item.source.event_type}} · {{item.source.camera_id.slice(0,8)}} · №{{item.position+1}}</div>
+                    <div class="vf-predicates">
+                      <code v-for="(condition,i) in item.rule.conditions" :key="i">{{vf.condition(condition)}}</code>
+                    </div>
+                  </div>
+                  <span class="vf-effect">{{vf.actions[item.rule.op]}} {{item.rule.value_path || item.rule.amount}}</span>
+                  <button class="icon-btn icon-btn-sm" type="button" title="Изменить правило камеры" @click="vf.edit(item.source,null,item.position)"><i class="material-icons">edit</i></button>
+                </div>
+              </div>
+              <div class="vf-sub" v-if="vf.cameraRules.length">Для каждой камеры и сценария срабатывает первое подходящее включённое правило. Порядок можно изменить в редакторе.</div>
+            </section>
+          </div>
+          <div v-else-if="!createForm" class="card vf-empty">{{catalog?'Добавьте первый показатель':'Загрузка показателей…'}}</div>
+        </template>
+
+        <template v-else-if="vf.page==='sources'">
+          <section class="card vf-table">
+            <div class="vf-between">
+              <div><h3>Источники событий</h3><div class="vf-sub">Камеры появляются после первого запроса.</div></div>
+              <div class="row-inline vf-filters">
+                <select class="input" v-model="vf.sourceFilter" aria-label="Показать источники">
+                  <option value="">Все источники</option><option value="unbound">Без правил ({{vf.unbound}})</option>
+                </select>
+                <button v-if="vf.config" class="btn btn-ghost btn-sm" type="button" @click="openConnection('receiver')"><i class="material-icons">tune</i> Приём данных</button>
+              </div>
+            </div>
+            <div class="vf-empty" v-if="!vf.visibleSources.length">
+              <i class="material-icons">videocam</i>
+              <b>{{vf.sourceFilter==='unbound'?'Все источники настроены':'Нет источников'}}</b>
+              <span v-if="vf.sourceFilter!=='unbound'">Проверьте параметры приёма и отправьте первое событие.</span>
+            </div>
+            <template v-else>
+              <div class="vf-source-row vf-heading"><span>Источник</span><span>Показатель</span><span>Последнее событие</span><span>Получено</span><span></span></div>
+              <div class="vf-source-row" v-for="s in vf.visibleSources" :key="s.id">
+                <div class="vf-name">
+                  <i class="material-icons vf-cam">videocam</i>
+                  <div><b>{{s.configuration_name || s.event_type || 'Сценарий без названия'}}</b>
+                    <div class="vf-sub">{{(s.event_type || 'Без типа') + ' · '+s.camera_id.slice(0,8)}}</div>
+                    <details><summary>Идентификаторы</summary>
+                      <span>Камера {{s.camera_id}}</span><br><span>Сценарий {{s.configuration_id || 'нет ID'}}</span>
+                    </details>
+                  </div>
+                </div>
+                <div><b>{{vf.rulesFor(s) || 'Без привязки'}}</b>
+                  <div class="vf-sub" v-if="s.rules.length">Включено правил {{s.rules.filter(r=>r.enabled).length}} из {{s.rules.length}}</div>
+                </div>
+                <div>
+                  <span class="vf-tag" :class="vf.colors[s.status]">{{s.status==='received'?'Получено':vf.statuses[s.status] || 'Нет данных'}}</span>
+                  <div class="vf-sub">{{vf.time(s.received_at,true)}}</div>
+                </div>
+                <div class="vf-stats"><b>{{s.total}}</b>
+                  <div v-if="s.applied" class="vf-sub">Учтено {{s.applied}}</div>
+                </div>
+                <button class="btn btn-sm" :class="s.rules.length?'btn-ghost':'btn-primary'" type="button"
+                        :disabled="!s.configuration_id || !s.event_type || vf.busy"
+                        @click="vf.edit(s)">
+                  {{s.rules.length?'Правила':'Настроить'}} <i class="material-icons">chevron_right</i>
+                </button>
+              </div>
+            </template>
+          </section>
+        </template>
+        <section v-else-if="vf.page==='journal'" class="card vf-table">
+          <div class="vf-between">
+            <h3>Журнал событий</h3>
+            <button type="button" class="vf-link" @click="vf.go('journal')" v-if="Object.values(vf.filter).some(Boolean)">Сбросить фильтры</button>
+            <div class="row-inline vf-filters vf-journal-filters">
+              <select aria-label="Показатель" class="input" v-model="vf.filter.indicator_key" @change="vf.nextPage(0)">
+                <option value="">Все показатели</option>
+                <option v-for="ind in catalog?.indicators || []" :key="ind.key" :value="ind.key">{{ind.display_name}}</option>
+              </select>
+              <select aria-label="Источник" class="input" v-model="vf.filter.source" @change="vf.nextPage(0)">
+                <option value="">Все источники</option>
+                <option value="camera">Камеры Видеофора</option>
+                <option value="operator">JSON вручную</option>
+                <option value="manual">Корректировки и сбросы</option>
+                <optgroup v-if="vf.sources.length" label="Камеры">
+                  <option v-for="s in vf.sources" :key="s.id" :value="String(s.id)">{{s.configuration_name || s.event_type}} · {{s.camera_id.slice(0,8)}}</option>
+                </optgroup>
+              </select>
+              <select aria-label="Статус" class="input" v-model="vf.filter.status" @change="vf.nextPage(0)">
+                <option value="">Все статусы</option>
+                <option v-for="(label,id) in vf.statuses" :key="id" :value="id">{{label}}</option>
+              </select>
             </div>
           </div>
-          <div v-if="catalog && !unmappedRequests.length" class="muted" style="font-size:13px">
-            Необработанных событий пока нет
-          </div>
-          <div v-for="event in unmappedRequests" :key="event.event_type" class="unmatched-item">
-            <div class="unmatched-top">
-              <div>
-                <code>{{ event.event_type }}</code>
-                <span class="card-sub" style="margin-left:10px">Получено {{ event.count }} · Последнее: {{ event.last_value }}</span>
+          <div v-if="!vf.journal.length" class="vf-empty"><b>Записей нет</b><span>Новые события появятся здесь автоматически.</span></div>
+          <div v-else class="vf-entry vf-heading"><span>Получено</span><span>Источник</span><span>Правило</span><span>Результат</span><span>Статус</span><span></span></div>
+          <article v-for="r in vf.journal" :key="r.uid">
+            <button class="vf-entry" type="button" @click="vf.showRecord(r)" :aria-expanded="vf.detail?.uid===r.uid">
+              <div>{{vf.time(r.received_at,true)}}<div class="vf-sub" v-if="r.submitted_by_operator">JSON вручную</div></div>
+              <div><b>{{r.op==='reset'?'Сброс показателя':r.origin==='manual'?'Корректировка':r.configuration_name || r.event_type || 'Не определён'}}</b>
+                <div class="vf-sub">{{r.origin==='videofor' ? 'Видеофор · '+(r.camera_id?.slice(0,8) || '—') : r.origin==='archive' ? 'Архив' : 'Вручную'}}</div>
               </div>
-              <button class="btn btn-secondary btn-sm" type="button" @click="openUnmatched(event)">Привязать</button>
+              <div>{{r.op==='reset'?'Обнулить':r.matched_rule?.name || (r.op ? vf.actions[r.op]+' '+(r.amount??'—') : '—')}}<div class="vf-sub" v-if="r.indicator_key">{{vf.indicator(r.indicator_key)}}</div></div>
+              <b v-if="r.after_value!=null">{{r.before_value}} → {{r.after_value}}</b><span v-else>—</span>
+              <span class="vf-tag" :class="vf.colors[r.status]">{{vf.statuses[r.status]}}</span>
+              <i class="material-icons">{{vf.detail?.uid===r.uid?'expand_less':'expand_more'}}</i>
+            </button>
+            <div v-if="vf.detail?.uid===r.uid" class="vf-detail">
+              <div class="vf-stack">
+                <b>{{r.reason || (r.op==='reset'?'Сброс из обзора':r.origin==='manual'?'Ручная корректировка':r.submitted_by_operator?'JSON отправлен вручную':'Событие принято')}}</b>
+                <div v-if="r.op && r.op!=='reset'">
+                  <div v-for="(c,i) in r.matched_rule?.conditions || []" :key="i" class="vf-mono">{{vf.condition(c)}}</div>
+                  <div>{{vf.actions[r.op]}} {{r.amount}} {{r.matched_rule?.value_path ? 'из ' + r.matched_rule.value_path : ''}}</div>
+                </div>
+                <div class="vf-sub" v-if="r.origin==='videofor'">
+                  <div>Камера {{r.camera_id || '—'}}</div>
+                  <div>Сценарий {{r.configuration_id || '—'}}</div>
+                  <div>ID события {{r.event_id || 'без проверки дублей'}}</div>
+                  <div>Время события {{vf.time(r.event_time,true)}}</div>
+                </div>
+                <div class="vf-sub" v-if="r.origin==='archive'">Точка фиксации {{r.checkpoint || 'не указана'}}</div>
+                <button type="button" v-if="r.configuration_id && r.event_type" class="btn btn-secondary" @click="vf.editRecord(r)">Проверить правила на этом JSON</button>
+                <button type="button" v-if="r.origin==='videofor'" class="btn btn-secondary" :disabled="vf.busy" @click="vf.compose(vf.detail.text)">Открыть в редакторе JSON</button>
+              </div>
+              <pre v-if="r.origin!=='manual'" class="vf-json">{{vf.detail.text}}</pre>
             </div>
-            <form v-if="unmatchedForm && unmatchedForm.event_type === event.event_type"
-                  class="inline-form" @submit.prevent="submitUnmatched">
-              <div class="params-grid">
-                <label class="field">
-                  <span class="field-label">Показатель</span>
-                  <select class="input" v-model="unmatchedForm.indicator_key" required>
-                    <option value="" disabled>Выберите показатель</option>
-                    <option v-for="ind in catalog.indicators" :value="ind.key" :key="ind.key">{{ ind.display_name }}</option>
-                  </select>
-                </label>
-                <label class="field">
-                  <span class="field-label">Действие</span>
-                  <select class="input" v-model="unmatchedForm.op">
-                    <option value="inc">Прибавить значение события</option>
-                    <option value="dec">Вычесть значение события</option>
-                    <option value="set">Установить значение события</option>
-                  </select>
-                </label>
-              </div>
-              <div class="row-inline" style="margin-top:12px">
-                <button class="btn btn-primary btn-sm" type="submit" :disabled="savingEvent || !unmatchedForm.indicator_key">Сохранить правило</button>
-                <button class="btn btn-ghost btn-sm" type="button" @click="unmatchedForm=null">Отмена</button>
-              </div>
-            </form>
+          </article>
+          <div class="vf-between vf-pages" v-if="vf.next || vf.cursors.length">
+            <button class="btn btn-ghost btn-sm" type="button" :disabled="!vf.cursors.length || vf.busy" @click="vf.nextPage(-1)">Новее</button>
+            <span class="vf-sub">Страница {{vf.cursors.length+1}}</span>
+            <button class="btn btn-ghost btn-sm" type="button" :disabled="!vf.next || vf.busy" @click="vf.nextPage(1)">Старше</button>
           </div>
         </section>
+
       </section>
 
-      <!-- ═══════════════════════ ПОДКЛЮЧЕНИЕ ═══════════════════════ -->
-      <section v-if="tab==='connection'" class="section-stack">
+      <!-- Подключение и перенос конфигурации -->
+      <section v-if="tab==='connection'" class="vf">
+        <header class="vf-head">
+          <h2>Подключение</h2>
+          <div class="vf-tag" v-if="vf.config" :class="vf.config.active?'ok':'warn'">
+            <i class="dot" :class="vf.config.active?'dot-ok':'dot-warn'"></i>
+            {{vf.config.active?'Приём Видеофора включён':'Приём Видеофора отключён'}}
+          </div>
+        </header>
+        <nav class="vf-nav vf-connections" aria-label="Подключение">
+          <button v-for="(label,id) in vf.connections" type="button" :key="id" :disabled="vf.busy || (!vf.config && id!=='gateway')"
+                  :class="{active:vf.connection===id}" @click="vf.connect(id)">{{label}}</button>
+        </nav>
+        <div v-if="vf.error" class="alert-error" role="alert">{{vf.error}}</div>
+        <div class="vf-banner" v-if="!apiKey">Для настройки Видеофора и переноса конфигурации нужен ключ управления API_KEY на сервере.</div>
+        <template v-if="vf.connection==='gateway'">
         <div class="card">
           <div class="card-head">
-            <h2 class="card-title">Параметры подключения</h2>
+            <h2 class="card-title">Шлюз и матрица</h2>
             <div class="row-inline">
               <button class="icon-btn" @click="loadStatus" title="Обновить статус" type="button">
                 <i class="material-icons">refresh</i>
               </button>
-              <button class="icon-btn" @click="reconnect" title="Переподключить" type="button">
+              <button class="icon-btn" @click="reconnect" :disabled="!status?.url" title="Переподключить" type="button">
                 <i class="material-icons">settings_ethernet</i>
               </button>
             </div>
@@ -611,7 +832,7 @@
 
           <div class="conn-form-stack">
             <div class="field">
-              <span class="field-label">API-ключ</span>
+              <span class="field-label">Ключ управления Tablo</span>
               <div class="row-inline">
                 <input class="input" v-model="apiKey" @change="saveApiKey" type="password"
                        placeholder="X-API-Key, если включён на сервере" style="flex:1">
@@ -624,6 +845,7 @@
                 <label class="field">
                   <span class="field-label">URL шлюза (ESP32)</span>
                   <input class="input" v-model="connForm.url" placeholder="http://192.0.2.10">
+                  <span class="field-hint">Оставьте пустым для работы с виртуальным табло</span>
                 </label>
                 <label class="field">
                   <span class="field-label">Токен</span>
@@ -643,7 +865,7 @@
               <div class="row-inline" style="margin-top:12px">
                 <button class="btn btn-primary btn-sm" :disabled="savingConn" @click="saveConn" type="button">
                   <i class="material-icons" :class="{ spin: savingConn }">{{ savingConn ? 'sync' : 'save' }}</i>
-                  Сохранить и переподключить
+                  {{connForm.url.trim()?'Сохранить и переподключить':'Сохранить'}}
                 </button>
                 <button class="btn btn-ghost btn-sm" @click="connForm=null" type="button">Отмена</button>
               </div>
@@ -666,6 +888,7 @@
                 <option value="push">Ручная отправка</option>
                 <option value="config">Сохранение настроек</option>
                 <option value="adjust">Корректировка</option>
+                <option value="reset">Сброс</option>
                 <option value="clock">Таймер</option>
                 <option value="reload">Перезагрузка</option>
                 <option value="startup">Запуск</option>
@@ -694,9 +917,164 @@
             </button>
           </div>
         </div>
+        </template>
+        <form v-else-if="vf.connection==='receiver' && vf.options" class="vf-stack" @submit.prevent="vf.saveSettings()">
+          <div class="card vf-stack">
+            <div class="vf-between">
+              <h3>Приём событий Видеофора</h3>
+              <label class="vf-check"><input type="checkbox" v-model="vf.options.enabled">Принимать события</label>
+            </div>
+            <div class="vf-endpoint">
+              <strong>Адрес для поля <span class="vf-mono">consumer_url</span> в Видеофоре</strong>
+              <div class="row-inline">
+                <span class="vf-mono vf-endpoint-url">{{vf.config.url}}</span>
+                <button type="button" class="vf-link" @click="vf.copy(vf.config.url)">
+                  <i class="material-icons" aria-hidden="true">content_copy</i>Копировать
+                </button>
+              </div>
+              <div class="vf-sub">Tablo формирует адрес автоматически. Если Видеофор работает на другом компьютере, в его настройках укажите доступный ему адрес Tablo с тем же путём.</div>
+            </div>
+            <div class="params-grid">
+              <label class="field">
+                <span class="field-label">Авторизация</span>
+                <select class="input" v-model="vf.options.auth">
+                  <option value="api_key">X-API-Key</option>
+                  <option value="bearer">Authorization · Bearer</option>
+                </select>
+                <span class="vf-sub">{{vf.config.has_key ? (vf.config.local_key ? 'Отдельный ключ сохранён в Tablo' : 'Используется ключ из окружения сервера') : 'Задайте ключ для Видеофора'}}</span>
+              </label>
+              <div class="field">
+                <span class="field-label">Новый ключ отправителя</span>
+                <div class="row-inline">
+                  <input aria-label="Новый ключ отправителя" class="input vf-grow" :type="vf.secretVisible?'text':'password'" v-model="vf.options.new_key"
+                         :disabled="vf.options.use_env_key" minlength="16" maxlength="256" placeholder="Оставьте пустым, чтобы сохранить текущий" autocomplete="new-password">
+                  <button type="button" class="icon-btn" title="Показать или скрыть ключ" @click="vf.secretVisible=!vf.secretVisible"><i class="material-icons">{{vf.secretVisible?'visibility_off':'visibility'}}</i></button>
+                  <button type="button" class="btn btn-secondary btn-sm" @click="vf.generate()" :disabled="vf.options.use_env_key">Создать</button>
+                </div>
+                <span v-if="vf.options.new_key" class="vf-sub">Скопируйте ключ до сохранения. Повторно посмотреть его нельзя.</span>
+                <label v-if="vf.config.local_key" class="vf-check"><input type="checkbox" v-model="vf.options.use_env_key" @change="vf.options.new_key=''">Вернуть ключ из окружения</label>
+              </div>
+            </div>
+          </div>
+          <div class="card vf-stack">
+            <h3>Разбор события</h3>
+            <div class="vf-sub">Realtime API 2.4 · {{vf.config.last_seen?'Последний запрос '+vf.time(vf.config.last_seen,true):'Ожидаем первый запрос'}}</div>
+            <datalist id="vf-paths"><option v-for="f in vf.paths" :key="f.path" :value="f.path">{{f.value}}</option></datalist>
+            <div class="params-grid">
+              <label class="field">
+                <span class="field-label">Поле идентификатора</span>
+                <input class="input vf-mono" v-model.trim="vf.options.parsing.id_path" list="vf-paths" required placeholder="id">
+                <span class="vf-sub">Если ID отсутствует, каждый запрос учитывается отдельно.</span>
+              </label>
+              <label class="field">
+                <span class="field-label">Поле времени</span>
+                <input class="input vf-mono" v-model.trim="vf.options.parsing.time_path" list="vf-paths" :disabled="vf.options.parsing.use_received_at" placeholder="Автоматически · dt_start или ts_start">
+                <span class="vf-sub">Поддерживаются ISO 8601 и Unix-время в миллисекундах.</span>
+              </label>
+              <label class="vf-check"><input type="checkbox" v-model="vf.options.parsing.deduplicate">Пропускать повторы по ID</label>
+              <label class="vf-check"><input type="checkbox" v-model="vf.options.parsing.use_received_at">Использовать время приёма в Tablo</label>
+            </div>
+            <div class="vf-between">
+              <span class="vf-sub">Применяется ко всем новым событиям Видеофора.</span>
+              <button class="btn btn-primary" :disabled="vf.busy">Сохранить настройки</button>
+            </div>
+          </div>
+        </form>
+
+        <div v-else-if="vf.connection==='transfer' && vf.config" class="vf-stack">
+          <div class="card vf-stack">
+            <h3>Конфигурация Tablo</h3>
+            <div class="vf-sub">Один файл содержит показатели, правила Видеофора, привязки камер, поля ID и времени, проверку повторов и оформление табло. Ключи, адреса оборудования, история и значения остаются на сервере.</div>
+            <div class="row-inline">
+              <button type="button" class="btn btn-primary" @click="vf.download()" :disabled="vf.busy"><i class="material-icons">download</i> Скачать настройки</button>
+              <label class="btn btn-ghost"><i class="material-icons">upload_file</i> Выбрать файл
+                <input class="vf-file" type="file" accept=".json,application/json" @change="vf.prepareFile" :disabled="vf.busy">
+              </label>
+            </div>
+          </div>
+          <div v-if="vf.file" class="card vf-stack">
+            <div class="vf-between"><h3>{{vf.file.name}}</h3><span class="vf-tag ok">Проверка пройдена</span></div>
+            <div>Показателей {{vf.file.summary.indicators}} · Источников {{vf.file.summary.sources}} · Правил {{vf.file.summary.rules}} · Строк {{vf.file.summary.rows}}</div>
+            <div class="vf-banner" v-if="vf.file.previous">Файл прежней версии. Перенесутся только правила Видеофора.</div>
+            <div class="vf-sub">Файл заменит правила перечисленных источников, настройки разбора и раскладку экрана. Остальные источники и показатели сохранятся.</div>
+            <div class="row-inline">
+              <button type="button" class="btn btn-primary" @click="vf.applyFile()" :disabled="vf.busy">Применить конфигурацию</button>
+              <button type="button" class="btn btn-ghost" @click="vf.file=null">Отмена</button>
+            </div>
+          </div>
+        </div>
       </section>
     </main>
   </div>
+
+  <dialog v-if="vf.input" class="modal vf-dialog vf-compose" aria-labelledby="vf-compose-title"
+          @vue:mounted="$event.el.showModal()" @cancel.prevent="!vf.busy && (vf.input=null)">
+    <div class="modal-head">
+      <strong id="vf-compose-title" class="modal-title">Событие Видеофора</strong>
+      <button type="button" class="icon-btn icon-btn-sm" title="Закрыть" :disabled="vf.busy" @click="vf.input=null"><i class="material-icons">close</i></button>
+    </div>
+    <div class="modal-body vf-stack">
+      <div class="vf-between">
+        <select class="input" aria-label="Пример события" :disabled="vf.busy" v-model="vf.input.key" @change="vf.example(vf.input.key)">
+          <option value="">Свой JSON</option>
+          <option value="gate-in">Вход учеников</option><option value="gate-out">Выход учеников</option>
+          <option value="students">Число учеников</option><option value="instructors">Число инструкторов</option>
+          <option value="exit">Выезд из гаража</option><option value="parking">Машина на парковке</option>
+          <option value="violation">Нарушение границы</option>
+        </select>
+        <button type="button" class="vf-link" :disabled="vf.busy" @click="vf.renewEvent()"><i class="material-icons">refresh</i>Новый ID и время</button>
+      </div>
+      <textarea class="input vf-mono" aria-label="JSON события" :disabled="vf.busy" v-model="vf.input.text"
+                @input="vf.input.result=null; vf.input.error=''; vf.input.key=''" spellcheck="false" placeholder="Вставьте JSON события"></textarea>
+      <div aria-live="polite">
+        <div v-if="vf.input.error" class="text-err">{{vf.input.error}}</div>
+        <div v-else-if="vf.result" class="vf-outcome" :class="{neutral:vf.result.after_value==null}">
+          <div class="vf-between">
+            <b>{{vf.result.preview?'Проверка без записи':'Запись №'+vf.result.id}}
+              <template v-if="vf.result.after_value!=null"> · {{vf.indicator(vf.result.indicator_key || vf.result.rule?.indicator_key)}}</template>
+              <template v-else> · {{vf.statuses[vf.result.status]}}</template>
+            </b>
+            <strong v-if="vf.result.after_value!=null">{{vf.result.before_value}} → {{vf.result.after_value}}</strong>
+          </div>
+          <div>{{vf.result.reason || (vf.result.preview?'Чтобы применить расчёт, отправьте событие.':vf.result.status==='pending'?'Результат появится в журнале.':'Событие учтено.')}}</div>
+        </div>
+        <div v-else class="vf-sub">Проверка покажет результат без записи. При отправке событие попадёт в журнал и может изменить показания табло.</div>
+        <div v-if="vf.repeatWarning" class="text-warn">{{vf.repeatWarning}}</div>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button type="button" v-if="vf.result?.id" class="vf-link" :disabled="vf.busy" @click="openJournal()">К журналу</button>
+      <button type="button" class="btn btn-secondary" :disabled="vf.busy || !vf.input.text.trim()" @click="vf.submit(true)">Проверить</button>
+      <button type="button" class="btn btn-primary" :disabled="vf.busy || !vf.input.text.trim()" @click="vf.submit(false)"><i class="material-icons">send</i>Отправить</button>
+    </div>
+  </dialog>
+
+  <dialog v-if="vf.resetForm" class="modal vf-dialog vf-reset" aria-labelledby="vf-reset-title"
+          @vue:mounted="$event.el.showModal()" @cancel.prevent="!vf.busy && (vf.resetForm=null)">
+    <div class="modal-head">
+      <strong id="vf-reset-title" class="modal-title">Сбросить показатели?</strong>
+      <button type="button" class="icon-btn icon-btn-sm" title="Закрыть" :disabled="vf.busy" @click="vf.resetForm=null"><i class="material-icons">close</i></button>
+    </div>
+    <div class="modal-body vf-stack">
+      <div>Выбранные значения станут нулевыми. Правила, настройки и журнал сохранятся.</div>
+      <div v-if="vf.resetForm.error" class="text-err" role="alert">{{vf.resetForm.error}}</div>
+      <label class="vf-check">
+        <input type="checkbox" :disabled="vf.busy" :checked="vf.chosen===vf.resetForm.rows.length"
+               :indeterminate="vf.chosen>0 && vf.chosen<vf.resetForm.rows.length"
+               @change="vf.resetForm.rows.forEach(i=>i.selected=$event.target.checked)"> Выбрать все
+      </label>
+      <div class="vf-reset-list">
+        <label class="vf-check" v-for="i in vf.resetForm.rows" :key="i.key">
+          <input type="checkbox" :disabled="vf.busy" v-model="i.selected">
+          <span>{{i.display_name}}</span><b>{{i.value}}<template v-if="i.selected"> → 0</template></b>
+        </label>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button type="button" class="btn btn-ghost" :disabled="vf.busy" @click="vf.resetForm=null">Отмена</button>
+      <button type="button" class="btn btn-danger" :disabled="vf.busy || !vf.chosen" @click="vf.resetCounters()">Сбросить<span v-if="vf.chosen"> ({{vf.chosen}})</span></button>
+    </div>
+  </dialog>
 
   <!-- ── Модалка подтверждения ── -->
   <div class="modal-backdrop" v-if="confirmState" @click.self="confirmNo">
@@ -735,6 +1113,7 @@
 <script src="/ui/vendor/vue.global.prod.js"></script>
 <script src="/ui/vendor/codemirror/lib/codemirror.js"></script>
 <script src="/ui/vendor/codemirror/mode/javascript/javascript.js"></script>
+<script src="/ui/videofor.js"></script>
 <script src="/ui/app.js"></script>
 </body>
 </html>

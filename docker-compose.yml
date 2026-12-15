@@ -30,17 +30,17 @@ services:
       timeout: 3s
       retries: 10
     restart: unless-stopped
-  videofor-sim:
+
+  videofor-v24:
     build: .
-    command: python -m simulator.videofor_sim
+    command: python -m simulator.videofor_v24
     environment:
-      APP_URL: http://app:8000/api/events
-      API_KEY: ${API_KEY:-}
+      APP_URL: http://app:8000/api/videofor/events
+      VIDEOFOR_API_KEY: ${VIDEOFOR_API_KEY:-}
     depends_on:
       app:
         condition: service_healthy
-    profiles: [sim]
-    restart: unless-stopped
+    profiles: [sim-v24]
 
 volumes:
   pgdata:

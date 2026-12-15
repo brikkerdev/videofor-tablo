@@ -215,6 +215,9 @@ class TabloClient:
         for j in range(start, len(payload), BATCH_SIZE):
             batches.append(payload[j : j + BATCH_SIZE])
 
+        # If delivery stops partway through, the next clear must also remove
+        # new area IDs that may already be visible.
+        self._last_max = max(self._last_max or 0, count - 1)
         for i, chunk in enumerate(batches):
             async with self._req_lock:
                 resp = await self._client.post(self._url("message.json"), json=chunk)

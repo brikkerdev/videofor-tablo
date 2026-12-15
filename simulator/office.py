@@ -1,9 +1,12 @@
 """Контрольный прогон на выделенной офисной БД. Запуск только на выделенном стенде."""
 import argparse
 import os
-from datetime import datetime
+import time
+from uuid import NAMESPACE_URL, uuid5
 
 import httpx
+
+from app.videofor_examples import make_event
 
 
 TRANSPORT = "transport_day"
@@ -20,12 +23,60 @@ def values(api):
     return {row["key"]: row["value"] for row in state["indicators"]}
 
 
+# Dedicated synthetic camera IDs keep office bindings separate from the UI examples.
+CASES = {
+    "gate-out": ("students_on_track", "dec", 1),
+    "violation": ("violations_day", "inc", 1),
+    "exit": (TRANSPORT, "inc", 1),
+    "instructors": ("instructors_on_track", "set", 4),
+}
+
+
+def detection(scenario):
+    event = make_event(scenario, count=CASES[scenario][2])
+    event["camera"]["id"] = str(uuid5(NAMESPACE_URL, "tablo-office/" + scenario))
+    event["configuration"]["name"] = "Офис · " + event["configuration"]["name"]
+    return event
+
+
+def configure_sources(api):
+    package = api.get("/api/videofor/configuration").raise_for_status().json()
+    package["sources"] = []
+    for scenario, (key, op, _) in CASES.items():
+        event = detection(scenario)
+        rule = {"indicator_key": key, "op": op, "name": event["configuration"]["name"]}
+        if scenario == "gate-out":
+            rule["conditions"] = [{"path": "meta.direction", "value": "out"},
+                                  {"path": "meta.role", "value": "student"}]
+            rule["value_path"] = "meta.count"
+        if op == "set":
+            rule["value_path"] = "object_count"
+        package["sources"].append({
+            "camera_id": event["camera"]["id"],
+            "configuration_id": event["configuration"]["id"],
+            "configuration_name": event["configuration"]["name"],
+            "event_type": event["event_type"],
+            "rules": [rule],
+        })
+    api.put("/api/videofor/configuration", json=package).raise_for_status()
+
+
+def send(api, scenario):
+    result = api.post("/api/videofor/submit", json=detection(scenario)).raise_for_status().json()
+    deadline = time.monotonic() + 10
+    while result["status"] == "pending" and time.monotonic() < deadline:
+        time.sleep(0.1)
+        result = api.get(f"/api/videofor/journal/{result['id']}/result").raise_for_status().json()
+    if result["status"] != "applied" or result["indicator_key"] != CASES[scenario][0]:
+        raise RuntimeError(f"Событие {scenario} не учтено. {result}")
+
+
 def prepare(api):
     if TRANSPORT not in values(api):
         api.post("/api/indicators", json={
             "key": TRANSPORT, "display_name": "Транспорт", "kind": "daily",
-            "rule": {"event_type": "transport", "op": "inc"},
         }).raise_for_status()
+    configure_sources(api)
     current = values(api)
     for key, target in BASELINE.items():
         delta = target - current[key]
@@ -80,19 +131,18 @@ def main():
             return
         expected = BASELINE.copy()
         if step == "change":
-            events = [("student_out", "students_on_track", -1)]
+            scenarios = ["gate-out"]
         else:
             expected["students_on_track"] = 9
-            events = [("violation", "violations_day", 1), ("transport", TRANSPORT, 1),
-                      ("instructor_in", "instructors_on_track", 1)]
+            scenarios = ["violation", "exit", "instructors"]
         check(api, expected)
-        for event, key, delta in events:
-            api.post("/api/events", json={
-                "source": "office-demo", "event_type": event,
-                "event_time": datetime.now().astimezone().isoformat(), "value": 1,
-                "checkpoint": "TK1" if event == "transport" else None,
-            }).raise_for_status()
-            expected[key] += delta
+        for scenario in scenarios:
+            send(api, scenario)
+            key, op, amount = CASES[scenario]
+            if op == "set":
+                expected[key] = amount
+            else:
+                expected[key] += amount if op == "inc" else -amount
         check(api, expected)
 
 

@@ -50,7 +50,7 @@ createApp({
     };
 
     /* ── state ── */
-    const tab        = ref(savedUI.tab ?? 'overview');
+    const tab        = ref(savedUI.tab==='videofor' ? 'metrics' : savedUI.tab ?? 'overview');
     const cfg        = ref(null);
     const stateData  = ref(null);
     const status     = ref(null);
@@ -63,6 +63,7 @@ createApp({
       push:    'Вручную',
       config:  'Настройки',
       adjust:  'Коррекция',
+      reset:   'Сброс',
       rollover: 'Смена дня',
       reload:  'Перезагрузка',
       startup: 'Запуск',
@@ -77,8 +78,7 @@ createApp({
       return filteredPushLog.value.slice((p - 1) * pushLogPerPage, p * pushLogPerPage);
     });
     const saving     = ref(false);
-    const pushing    = ref(false);
-    const clearing   = ref(false);
+    const togglingDisplay = ref(false);
     const adjustStep = ref(savedUI.adjustStep ?? 10);
     const cvs        = ref(null);
     const hasDraft   = ref(false);
@@ -87,31 +87,32 @@ createApp({
     const dragIndex     = ref(null);
     const dragOverIndex = ref(null);
     const modalIndex    = ref(null);
-    const eventModalOpen = ref(false);
     const catalog        = ref(null);
-    const savingEvent    = ref(false);
+    const savingIndicator    = ref(false);
     const createForm     = ref(null);
     const editForm       = ref(null);
-    const bindForm       = ref(null);
+    const pickingSource  = ref(false);
     const confirmState   = ref(null);
     const connForm       = ref(null);
     const savingConn     = ref(false);
 
     /* ── computed: status ── */
     const connDot = computed(() => {
-      if (!status.value) return 'dot-grey';
+      if (!status.value?.url) return 'dot-grey';
       if (!status.value.reachable) return 'dot-err';
       if (!status.value.connected) return 'dot-warn';
       return 'dot-ok';
     });
     const connLabel = computed(() => {
       if (!status.value) return 'Проверка...';
-      if (!status.value.reachable) return 'Нет связи со шлюзом';
+      if (!status.value.url) return 'Виртуальное табло';
       if (!status.value.connected) return 'Шлюз доступен, матрица не подключена';
       return 'Подключено';
     });
     const statusDetail  = computed(() => status.value?.url || '');
     const lastPushLine  = computed(() => {
+      if (status.value?.paused) return 'Счётчики продолжают работать. При включении появятся актуальные значения.';
+      if (status.value && !status.value.url) return 'Шлюз не задан · показания доступны здесь';
       const lp = status.value?.last_push;
       if (!lp?.at) return '';
       return lp.ok
@@ -182,42 +183,13 @@ createApp({
     const confirmNo  = () => _confirmResolve(false);
 
     /* ── indicator constructor ── */
-    const slugify  = (s) => (s || '').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
-    const opLabel  = (op) => ({ inc: '+', dec: '−', set: '=' }[op] || op);
-    const indStatus = (ind) => (ind.enabled && ind.line_enabled) ? 'displayed' : 'hidden';
-
-    const triggersByIndicator = computed(() => {
-      const map = {};
-      for (const ev of (catalog.value?.events || []))
-        for (const m of ev.mappings)
-          (map[m.indicator_key] = map[m.indicator_key] || []).push(
-            { event_type: ev.event_type, op: m.op });
-      return map;
-    });
-    const unmappedRequests = computed(() => catalog.value?.unmatched || []);
-    const eventTypeList = computed(() =>
-      (catalog.value?.events || []).map(e => e.event_type));
-
     const loadCatalog = async () => {
       try {
-        const r = await fetch('/api/event-catalog');
+        const r = await fetch('/api/indicators');
         if (!r.ok) throw new Error(r.status === 401 ? 'неверный API-ключ' : 'HTTP ' + r.status);
         catalog.value = await r.json();
       } catch (e) { toast('err', 'Ошибка каталога: ' + e.message); }
     };
-    const openEventModal = async () => {
-      eventModalOpen.value = true;
-      catalog.value = null;
-      createForm.value = null;
-      bindForm.value = null;
-      await loadCatalog();
-    };
-    const closeEventModal = () => {
-      eventModalOpen.value = false;
-      createForm.value = null;
-      bindForm.value = null;
-    };
-
     const refreshAll = async () => {
       await loadCatalog();
       if (cfg.value && catalog.value) {
@@ -242,23 +214,13 @@ createApp({
       }
     };
 
-    const openCreate = (ev) => {
-      createForm.value = {
-        display_name: ev ? ev.event_type : '',
-        key: ev ? slugify(ev.event_type) : '',
-        kind: 'daily',
-        event_type: ev ? ev.event_type : '',
-        checkpoint: ev ? (ev.checkpoint || '') : '',
-        op: 'inc',
-      };
-      bindForm.value = null;
-      editForm.value = null;
-    };
     const newIndicatorCard = ref(null);
     const newIndicatorName = ref(null);
     const editName = ref(null);
     const startNewIndicator = async () => {
-      if (!createForm.value) openCreate();
+      pickingSource.value = false;
+      editForm.value = null;
+      if (!createForm.value) createForm.value = {display_name:'', kind:'daily'};
       await nextTick();
       newIndicatorCard.value?.scrollIntoView({behavior: 'smooth', block: 'center'});
       newIndicatorName.value?.focus({preventScroll: true});
@@ -272,19 +234,19 @@ createApp({
     };
     const submitCreate = async () => {
       const f = createForm.value;
-      if (!f || !f.display_name?.trim() || savingEvent.value) return;
-      savingEvent.value = true;
+      if (!f || !f.display_name?.trim() || savingIndicator.value) return;
+      savingIndicator.value = true;
       try {
         const randomPart = Array.from(crypto.getRandomValues(new Uint32Array(2)),
           value => value.toString(16).padStart(8, '0')).join('');
         const body = { key: 'indicator_' + randomPart, display_name: f.display_name.trim(), kind: f.kind };
-        if (f.event_type) body.rule = { event_type: f.event_type, checkpoint: f.checkpoint || null, op: f.op };
         await _post('/api/indicators', body);
+        vf.metricKey = body.key;
         toast('ok', 'Показатель создан');
         createForm.value = null;
         await refreshAll();
       } catch (e) { toast('err', 'Ошибка: ' + e.message); }
-      finally { savingEvent.value = false; }
+      finally { savingIndicator.value = false; }
     };
 
     const openEdit = (ind) => {
@@ -296,12 +258,12 @@ createApp({
         enabled: ind.enabled,
       };
       createForm.value = null;
-      bindForm.value = null;
+      pickingSource.value = false;
     };
     const submitEdit = async () => {
       const f = editForm.value;
-      if (!f || !f.display_name?.trim() || savingEvent.value) { toast('err', 'Укажите название'); return; }
-      savingEvent.value = true;
+      if (!f || !f.display_name?.trim() || savingIndicator.value) { toast('err', 'Укажите название'); return; }
+      savingIndicator.value = true;
       try {
         const r = await fetch('/api/indicators/' + encodeURIComponent(f.key), {
           method: 'PATCH',
@@ -322,95 +284,24 @@ createApp({
         editForm.value = null;
         await refreshAll();
       } catch (e) { toast('err', 'Ошибка: ' + e.message); }
-      finally { savingEvent.value = false; }
+      finally { savingIndicator.value = false; }
     };
 
-    const openTrigger = (ind) => {
-      bindForm.value = { indicator_key: ind.key, indicator_locked: true,
-                         event_type: '', event_locked: false, op: 'inc' };
-      createForm.value = null;
-      editForm.value = null;
+    const chooseMetric = key => {
+      vf.metricKey=key;
+      pickingSource.value=false;
+      editForm.value=null;
     };
-    const openBind = (ev) => {
-      bindForm.value = { indicator_key: catalog.value?.indicators[0]?.key || '', indicator_locked: false,
-                         event_type: ev.event_type, event_locked: true, checkpoint: ev.checkpoint || '', op: 'inc' };
-      createForm.value = null;
-      editForm.value = null;
+    const pickSource = () => {
+      editForm.value = createForm.value = null;
+      pickingSource.value = true;
     };
-    const unmatchedForm = ref(null);
+    const addCameraRule = (source, ind) => {
+      pickingSource.value=false;
+      return vf.edit(source, null, 0, ind.key);
+    };
     const metricValue = key => stateData.value?.indicators?.find(item => item.key === key)?.value ?? '—';
-    const ruleText = op => ({inc:'Прибавить значение события', dec:'Вычесть значение события', set:'Установить значение события'}[op] || op);
-    const ruleExample = (key, op) => {
-      const current = metricValue(key);
-      if (current === '—') return 'Результат зависит от текущего значения и поля value в событии.';
-      const result = op === 'inc' ? current + 1 : op === 'dec' ? Math.max(0, current - 1) : 1;
-      return `Например, при value = 1: ${current} → ${result}`;
-    };
     const refreshMetrics = async () => { await Promise.all([loadCatalog(), loadState()]); };
-    const openUnmatched = event => {
-      unmatchedForm.value = {
-        event_type: event.event_type, indicator_key: '', op: 'inc',
-      };
-      bindForm.value = null;
-    };
-    const confirmReplacement = async (eventType, indicatorKey) => {
-      const existing = (triggersByIndicator.value[indicatorKey] || []).find(rule => rule.event_type === eventType);
-      if (!existing) return true;
-      return askConfirm({
-        title: 'Заменить правило?',
-        message: `Для события «${eventType}» уже настроено правило этого показателя. Новое правило заменит его.`,
-        confirmLabel: 'Заменить', danger: false,
-      });
-    };
-    const submitUnmatched = async () => {
-      const form = unmatchedForm.value;
-      if (!form || !form.indicator_key || !await confirmReplacement(form.event_type, form.indicator_key)) return;
-      savingEvent.value = true;
-      try {
-        await _post('/api/event-rules', {
-          event_type: form.event_type, indicator_key: form.indicator_key,
-          op: form.op,
-        });
-        const query = new URLSearchParams({event_type: form.event_type});
-        const response = await fetch('/api/unmatched-events?' + query, {method:'DELETE'});
-        if (!response.ok) throw new Error('Правило сохранено, но запись события не удалена');
-        unmatchedForm.value = null;
-        await refreshMetrics();
-        toast('ok', 'Правило сохранено');
-      } catch (error) { toast('err', 'Ошибка: ' + error.message); }
-      finally { savingEvent.value = false; }
-    };
-
-    const submitBind = async () => {
-      const f = bindForm.value;
-      if (!f || !f.event_type || !f.indicator_key) { toast('err', 'Укажите показатель и тип события'); return; }
-      if (!await confirmReplacement(f.event_type, f.indicator_key)) return;
-      savingEvent.value = true;
-      try {
-        await _post('/api/event-rules', { event_type: f.event_type, indicator_key: f.indicator_key, op: f.op });
-        toast('ok', 'Запрос привязан');
-        bindForm.value = null;
-        await refreshAll();
-      } catch (e) { toast('err', 'Ошибка: ' + e.message); }
-      finally { savingEvent.value = false; }
-    };
-
-    const detachRule = async (event_type, indicator_key) => {
-      if (!await askConfirm({
-        title: 'Удалить правило?',
-        message: `Событие «${event_type}» больше не будет изменять этот показатель.`,
-        confirmLabel: 'Удалить', danger: true,
-      })) return;
-      try {
-        const url = '/api/event-rules?event_type=' + encodeURIComponent(event_type) +
-                    '&indicator_key=' + encodeURIComponent(indicator_key);
-        const r = await fetch(url, { method: 'DELETE' });
-        if (!r.ok) throw new Error('HTTP ' + r.status);
-        toast('ok', 'Правило отвязано');
-        await refreshAll();
-      } catch (e) { toast('err', 'Ошибка: ' + e.message); }
-    };
-
     const deleteIndicator = async (key, name) => {
       const ok = await askConfirm({
         title: 'Удалить показатель',
@@ -427,19 +318,11 @@ createApp({
       } catch (e) { toast('err', 'Ошибка: ' + e.message); }
     };
 
-    const dismissEvent = async (event_type) => {
-      try {
-        const r = await fetch('/api/event-catalog/' + encodeURIComponent(event_type), { method: 'DELETE' });
-        if (!r.ok) throw new Error('HTTP ' + r.status);
-        await loadCatalog();
-      } catch (e) { toast('err', 'Ошибка: ' + e.message); }
-    };
-
     const onKeydown = (e) => {
       if (e.key !== 'Escape') return;
       if (confirmState.value) confirmNo();
       else if (modalIndex.value !== null) closeLineModal();
-      else if (eventModalOpen.value) closeEventModal();
+      else pickingSource.value = false;
     };
 
     /* ── API ── */
@@ -823,11 +706,14 @@ createApp({
       } catch { /* silent */ }
     };
 
+    let statusRequest = 0;
     const loadStatus = async () => {
+      const request = ++statusRequest;
       try {
         const r = await fetch('/api/tablo/status');
         if (!r.ok) return;
-        status.value = await r.json();
+        const current = await r.json();
+        if (request === statusRequest) status.value = current;
       } catch { /* silent */ }
     };
 
@@ -839,13 +725,15 @@ createApp({
       } catch { /* silent */ }
     };
 
+    let previewRequest = 0;
     const loadPreview = async () => {
+      const request = ++previewRequest;
       try {
         const r = await fetch('/api/display/preview');
         if (!r.ok) return;
         const p = await r.json();
         await nextTick();
-        drawCanvas(p);
+        if (request === previewRequest) drawCanvas(p);
       } catch (e) { toast('err', 'Ошибка превью: ' + e.message); }
     };
 
@@ -867,34 +755,34 @@ createApp({
         LS.remove('tablo.editor.json');
         LS.remove(DRAFT_KEY);
         hasDraft.value = false;
-        toast('ok', 'Конфигурация сохранена и поставлена в очередь на отправку');
+        toast('ok', status.value?.paused ? 'Сохранено. Изменения появятся при включении табло'
+          : status.value?.url ? 'Конфигурация сохранена и поставлена в очередь на отправку'
+          : 'Оформление виртуального табло сохранено');
         if (tab.value === 'overview') await loadPreview();
       } catch (e) { toast('err', 'Ошибка сохранения: ' + e.message); }
       finally { saving.value = false; }
     };
 
-    const pushNow = async () => {
-      pushing.value = true;
+    const toggleDisplay = async () => {
+      if (!status.value || togglingDisplay.value) return;
+      const turnOn = status.value.paused;
+      togglingDisplay.value = true;
       try {
-        const r = await fetch('/api/display/push', { method: 'POST' });
-        if (!r.ok) throw new Error('HTTP ' + r.status);
-        if (status.value) status.value.paused = false;
-        toast('ok', 'Табло запущено');
-        await loadStatus();
-      } catch (e) { toast('err', 'Ошибка запуска: ' + e.message); }
-      finally { pushing.value = false; }
-    };
-
-    const clearBoard = async () => {
-      clearing.value = true;
-      try {
-        const r = await fetch('/api/display/clear', { method: 'POST' });
-        if (!r.ok) throw new Error('HTTP ' + r.status);
-        if (status.value) status.value.paused = true;
-        toast('ok', 'Табло очищено');
-        await loadStatus();
-      } catch (e) { toast('err', 'Ошибка очистки: ' + e.message); }
-      finally { clearing.value = false; }
+        const r = await fetch('/api/display/' + (turnOn ? 'push' : 'clear'), { method: 'POST' });
+        if (!r.ok) {
+          const error = await r.json().catch(() => ({}));
+          throw new Error(error.message || 'Не удалось переключить табло');
+        }
+        status.value.paused = !turnOn;
+        if (!turnOn) drawCanvas({areas:[]});
+        toast('ok', !turnOn ? 'Табло выключено. Подсчёт продолжается'
+          : status.value.url ? 'Вывод включён. Отправляем текущие значения' : 'Табло включено');
+      } catch (e) {
+        toast('err', e.message);
+      } finally {
+        await Promise.all([loadStatus(), tab.value === 'overview' ? loadPreview() : null]);
+        togglingDisplay.value = false;
+      }
     };
 
     const reconnect = async () => {
@@ -928,12 +816,15 @@ createApp({
           if (typeof rawDraft === 'string' && jsonEditor) editorChanged();
         }
       }
-      if (tab.value === 'metrics') await refreshMetrics();
+      await vf.start();
+      if (tab.value === 'connection') await loadPushLog();
       await loadPreview();
       t1 = setInterval(loadState,  10_000);
       t2 = setInterval(loadStatus, 10_000);
       t3 = setInterval(async () => {
         if (tab.value === 'overview') await loadPreview();
+        if (tab.value === 'connection' && vf.connection==='gateway') await loadPushLog();
+        if (tab.value !== 'settings') await vf.poll();
       }, 10_000);
     };
 
@@ -968,6 +859,7 @@ createApp({
 
     const logout = () => {
       stopPolling();
+      vf.reset();
       localStorage.removeItem(API_KEY_LS);
       apiKey.value = '';
       loginError.value = '';
@@ -1000,7 +892,8 @@ createApp({
           body: JSON.stringify(connForm.value),
         });
         if (!r.ok) throw new Error('HTTP ' + r.status);
-        toast('ok', 'Настройки сохранены, переподключение...');
+        toast('ok', connForm.value.url.trim() ? 'Подключение к шлюзу…' : 'Выбрано виртуальное табло');
+        await loadStatus();
         connForm.value = null;
         setTimeout(() => loadStatus(), 2000);
       } catch (e) { toast('err', 'Ошибка: ' + e.message); }
@@ -1031,6 +924,7 @@ createApp({
         if (stateData.value) {
           const ind = stateData.value.indicators.find(i => i.key === key);
           if (ind) ind.value = data.value;
+          await loadPreview();
         }
       } catch (e) { toast('err', 'Ошибка корректировки: ' + e.message); }
     };
@@ -1193,9 +1087,9 @@ createApp({
     watch(tab, async (val) => {
       if (val === 'overview') {
         await nextTick();
-        await loadPreview();
+        await Promise.all([loadState(), loadPreview()]);
       }
-      if (val === 'metrics') await refreshMetrics();
+      if (val !== 'settings' && authState.value==='ok') await vf.start();
       if (val === 'settings') {
         await loadCatalog();
         if (showJsonPanel.value) await openJsonEditor();
@@ -1269,6 +1163,33 @@ createApp({
       }, ms);
     };
 
+    const vf = createVideofor({toast, askConfirm, catalog, refreshMetrics, hasDraft, loadConfig, tab, apiKey, pickingSource, stateData, loadState, loadPreview});
+    if (savedUI.tab==='videofor') vf.page='sources';
+    const switchTab = async next => {
+      if (tab.value===next) return;
+      if (tab.value==='metrics' && !await vf.leaveEditor()) return;
+      vf.error='';
+      tab.value=next;
+      window.scrollTo(0,0);
+    };
+    const showMetric = key => {
+      chooseMetric(key);
+      vf.page='metrics';
+      return switchTab('metrics');
+    };
+    const openConnection = id => {
+      vf.connection=id;
+      return switchTab('connection');
+    };
+    const openJournal = () => {
+      vf.input=null;
+      if (tab.value==='metrics') return vf.go('journal');
+      vf.page='journal';
+      vf.cursors=[];
+      vf.filter={status:'',source:'',indicator_key:''};
+      vf.journal=[]; vf.next=null;
+      return switchTab('metrics');
+    };
     /* ── lifecycle ── */
     let t1, t2, t3;
     onMounted(async () => {
@@ -1300,25 +1221,24 @@ createApp({
       showJsonPanel, toggleJsonPanel,
       tab, cfg, stateData, status, pushLog, pushLogFilter, filteredPushLog,
       pushLogPage, pushLogPerPage, pushLogTotalPages, pagedPushLog, triggerLabel,
-      saving, pushing, clearing, adjustStep, cvs,
+      saving, togglingDisplay, adjustStep, cvs,
       hasDraft, discardDraft,
       dragIndex, dragOverIndex, modalIndex, modalLine,
       onDragStart, onDragOver, onDragEnd, onDrop,
       openLineModal, closeLineModal,
-      eventModalOpen, catalog, savingEvent, createForm, editForm, bindForm,
+      catalog, savingIndicator, createForm, editForm, pickingSource,
       confirmState, confirmYes, confirmNo,
-      opLabel, indStatus, triggersByIndicator, unmappedRequests, eventTypeList,
-      metricValue, ruleText, ruleExample, refreshMetrics, unmatchedForm, openUnmatched, submitUnmatched,
-      openEventModal, closeEventModal, loadCatalog,
-      openCreate, submitCreate, openEdit, submitEdit, openTrigger, openBind, submitBind,
+      metricValue, chooseMetric, addCameraRule, pickSource,
+      vf, switchTab, showMetric, openConnection, openJournal,
+      submitCreate, submitEdit,
       newIndicatorCard, newIndicatorName, editName, startNewIndicator, editIndicator,
-      detachRule, deleteIndicator, dismissEvent,
+      deleteIndicator,
       connDot, connLabel, statusDetail, lastPushLine, deviceLabel,
       connForm, savingConn, openConnForm, saveConn,
       apiKey, saveApiKey, authState, loginError, loginBusy, showApiKey, submitLogin, logout,
       linesWithMeta,
       loadConfig, loadState, loadStatus, loadPreview, loadPushLog,
-      save, pushNow, clearBoard, reconnect,
+      save, toggleDisplay, reconnect,
       draftCanvas, configFile, importError, previewError, importing, dateFormats,
       jsonTextarea, jsonError, jsonChecking, formatJson, importConfig, downloadConfig,
       adjust, setBrightness,

@@ -9,6 +9,7 @@ class Settings(BaseSettings):
     database_url: str = "postgresql://app@db:5432/tablo"
     app_timezone: str = ""
     api_key: str = ""
+    videofor_api_key: str = ""
     cors_origins: str = ""
 
     tablo_simulated: bool = False
@@ -20,6 +21,10 @@ class Settings(BaseSettings):
 
     push_retry_seconds: int = 10
     log_level: str = "INFO"
+
+    @property
+    def videofor_enabled(self) -> bool:
+        return bool(self.api_key and self.videofor_api_key and self.videofor_api_key != self.api_key)
 
     @property
     def cors_origin_list(self) -> list[str]:
