@@ -1,4 +1,8 @@
-"""Контрольный прогон на выделенной офисной БД. Запуск только на выделенном стенде."""
+"""Контрольный прогон на выделенной офисной БД.
+
+См. раздел «Контрольные числа для двух строк» в инструкции
+«Документация/Для разработчиков/Устройство системы.md».
+"""
 import argparse
 import os
 import time
@@ -123,7 +127,10 @@ def main():
     parser.add_argument("step", choices=["prepare", "change", "burst"])
     step = parser.parse_args().step
     if os.getenv("OFFICE_DEMO") != "1":
-        parser.error("Запустите на выделенном стенде")
+        parser.error(
+            "Для запуска требуется выделенный стенд. См. инструкцию "
+            "«Документация/Для разработчиков/Устройство системы.md»"
+        )
     headers = {"X-API-Key": os.getenv("API_KEY", "")}
     with httpx.Client(base_url="http://127.0.0.1:8000", headers=headers) as api:
         if step == "prepare":

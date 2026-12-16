@@ -1,0 +1,179 @@
+{
+  "format": "tablo-config-v2",
+  "indicators": [
+    {
+      "key": "violations_day",
+      "display_name": "Нарушения за день",
+      "kind": "daily",
+      "sort_order": 10,
+      "enabled": true
+    },
+    {
+      "key": "transport_day",
+      "display_name": "Транспорт за день",
+      "kind": "daily",
+      "sort_order": 15,
+      "enabled": true
+    },
+    {
+      "key": "students_on_track",
+      "display_name": "Ученики на треке",
+      "kind": "gauge",
+      "sort_order": 20,
+      "enabled": true
+    },
+    {
+      "key": "instructors_on_track",
+      "display_name": "Инструкторы на треке",
+      "kind": "gauge",
+      "sort_order": 30,
+      "enabled": true
+    }
+  ],
+  "sources": [
+    {
+      "camera_id": "b799d38e-3bb7-53aa-a9c2-272527d2d2ab",
+      "configuration_id": "31ca6a60-fc73-5482-bc94-768b9343e899",
+      "configuration_name": "Нарушение границы зоны",
+      "event_type": "recognition_area",
+      "rules": [
+        {
+          "name": "Нарушение границы зоны",
+          "enabled": true,
+          "indicator_key": "violations_day",
+          "op": "inc",
+          "amount": 1
+        }
+      ]
+    },
+    {
+      "camera_id": "b3ee94f1-d0dc-5069-b82f-baf357df7c42",
+      "configuration_id": "99e3adc4-eeab-5669-a7fb-585e9dde306c",
+      "configuration_name": "Выезд из гаража ТК1",
+      "event_type": "car",
+      "rules": [
+        {
+          "name": "Выезд из гаража",
+          "enabled": true,
+          "indicator_key": "transport_day",
+          "op": "inc",
+          "amount": 1
+        }
+      ]
+    },
+    {
+      "camera_id": "9fca2658-9d27-53bf-b324-b2d9ac3db1d5",
+      "configuration_id": "21441b13-5e74-5bae-8c85-659d07ccbc59",
+      "configuration_name": "Проходная трека",
+      "event_type": "recognition_area",
+      "rules": [
+        {
+          "name": "Вход учеников",
+          "enabled": true,
+          "indicator_key": "students_on_track",
+          "op": "inc",
+          "value_path": "meta.count",
+          "conditions": [
+            {
+              "path": "meta.role",
+              "op": "eq",
+              "value": "student"
+            },
+            {
+              "path": "meta.direction",
+              "op": "eq",
+              "value": "in"
+            }
+          ]
+        },
+        {
+          "name": "Выход учеников",
+          "enabled": true,
+          "indicator_key": "students_on_track",
+          "op": "dec",
+          "value_path": "meta.count",
+          "conditions": [
+            {
+              "path": "meta.role",
+              "op": "eq",
+              "value": "student"
+            },
+            {
+              "path": "meta.direction",
+              "op": "eq",
+              "value": "out"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "camera_id": "03e7f7c0-9407-5fe6-a116-dded4a1663e3",
+      "configuration_id": "5c18df09-578f-5242-97e3-79de8ea7e74f",
+      "configuration_name": "Число инструкторов",
+      "event_type": "recognition_counter",
+      "rules": [
+        {
+          "name": "Число инструкторов",
+          "enabled": true,
+          "indicator_key": "instructors_on_track",
+          "op": "set",
+          "value_path": "object_count"
+        }
+      ]
+    }
+  ],
+  "parsing": {
+    "id_path": "id",
+    "time_path": null,
+    "use_received_at": false,
+    "deduplicate": true
+  },
+  "board": {
+    "rows": [
+      [
+        {
+          "type": "text",
+          "value": "Нарушения: "
+        },
+        {
+          "type": "value",
+          "field": "violations_day"
+        },
+        {
+          "type": "text",
+          "value": "  Транспорт: "
+        },
+        {
+          "type": "value",
+          "field": "transport_day"
+        }
+      ],
+      [
+        {
+          "type": "text",
+          "value": "Ученики: "
+        },
+        {
+          "type": "value",
+          "field": "students_on_track"
+        },
+        {
+          "type": "text",
+          "value": "  Инструкторы: "
+        },
+        {
+          "type": "value",
+          "field": "instructors_on_track"
+        }
+      ]
+    ],
+    "columns": 2,
+    "align": "justify",
+    "padding": 0,
+    "fontname": "Tahoma",
+    "fontsize": 16,
+    "stunt": 2,
+    "screen_brightness": 255
+  }
+}
